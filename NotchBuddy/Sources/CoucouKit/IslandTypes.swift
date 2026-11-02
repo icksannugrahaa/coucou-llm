@@ -12,6 +12,9 @@ enum IslandView: String, CaseIterable {
     case overview, empty, approval, question, error, finished
     case confused, upload, uploading, choose, mail, prompt
     case searching, result, note, settings, greeting, wardrobe, recap
+#if !APPSTORE
+    case systemMonitor
+#endif
     case listening    // voice wake detected — "À l'écoute…" with live transcript
     case voiceResult  // voice command executed — "✓ Musique lancée" for ~2 s
     case capture      // a screen capture just taken (⌃⌥X): paste, copy, annotate, ask Claude
@@ -252,7 +255,8 @@ enum IslandConst {
     static let roundedCorner: CGFloat = 14    // hidden/peek/compact
     static let expandedCorner: CGFloat = 22
 
-    static let viewLayouts: [IslandView: ViewLayout] = [
+    static let viewLayouts: [IslandView: ViewLayout] = {
+        var layouts: [IslandView: ViewLayout] = [
         // Home is the reference: height 150
         .overview:  ViewLayout(height: 160, botX: 68,  botY: nil, botDiameter: 58, agentMode: .pills),
         // All non-chat views match home height (150) — law
@@ -285,7 +289,12 @@ enum IslandConst {
         .update:       ViewLayout(height: 160, botX: 62,  botY: nil, botDiameter: 58, agentMode: .none),
         // After an update: taller, four items then the stats (like mail, it fills the height)
         .whatsNew:     ViewLayout(height: 232, botX: 62,  botY: nil, botDiameter: 58, agentMode: .none),
-    ]
+        ]
+        #if !APPSTORE
+        layouts[.systemMonitor] = ViewLayout(height: 320, botX: 0, botY: nil, botDiameter: 0, agentMode: .none)
+        #endif
+        return layouts
+    }()
 
     // Project colors — keyed by lowercase display name or slug
     static let projectColors: [String: String] = [

@@ -66,6 +66,8 @@ struct PillDefinition {
 // MARK: - Catalog
 
 enum PillCatalog {
+    static let systemMonitorPillId = "integration_system-monitor"
+
     // All declared pills in display order.
     static let all: [PillDefinition] = [
         // ── Where you code ───────────────────────────────────────────────────
@@ -134,7 +136,16 @@ enum PillCatalog {
         // App Review question for the store build).
         .init(id: "integration_portfolio", name: "Portfolio",   color: "#FFD700",
               category: .service,   subtitle: String(localized: "Integration"),  source: .n8n, githubOnly: true),
+    ] + systemMonitorPills
+
+    #if os(macOS) && !APPSTORE
+    private static let systemMonitorPills: [PillDefinition] = [
+        .init(id: systemMonitorPillId, name: String(localized: "hub.page.system-monitor"), color: "#FB923C",
+              category: .service, subtitle: String(localized: "monitor.subtitle"), source: .n8n),
     ]
+    #else
+    private static let systemMonitorPills: [PillDefinition] = []
+    #endif
 
     /// Pills available in the current build target.
     static var available: [PillDefinition] {

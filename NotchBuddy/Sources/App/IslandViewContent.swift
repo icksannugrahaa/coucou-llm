@@ -27,6 +27,9 @@ struct IslandViewContent: View {
         case .greeting:  EmptyView()  // GreetingCanvasView overlaid in IslandRootView
         case .wardrobe:  WardrobeView(state: state)
         case .recap:     WeeklyRecapCardView(state: state)
+    #if !APPSTORE
+        case .systemMonitor: SystemMonitorIslandView(state: state)
+    #endif
         case .listening:
             #if !APPSTORE
             VoiceListeningView(isActive: state.view == .listening)
@@ -273,7 +276,7 @@ struct OverviewView: View {
             if ClaudeHost.activate(task.hostApp) { return }
             let vscodeBundleId = "com.microsoft.VSCode"
             if let app = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == vscodeBundleId }) {
-                app.activate(options: .activateIgnoringOtherApps)
+                app.activate(options: [])
             } else {
                 NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/Visual Studio Code.app"))
             }
@@ -2323,6 +2326,8 @@ struct IntegrationCardView: View {
             SpotifyCardView()
                 .transition(.opacity)
             #endif
+        } else if task.id == PillCatalog.systemMonitorPillId {
+            SystemMonitorPillSummaryView()
         } else if agentSessionActive {
             // Active session view — reuse overview layout
             VStack(alignment: .leading, spacing: 0) {
@@ -2556,7 +2561,7 @@ struct IntegrationCardView: View {
         if let running = ids.compactMap({ id in
             NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == id }
         }).first {
-            running.activate(options: .activateIgnoringOtherApps)
+            running.activate(options: [])
             return
         }
         if let appURL = appURL {
@@ -4364,7 +4369,10 @@ struct AgentPill: View {
                                          : Color(hex: "#6B7079"))
                         .lineLimit(1)
                         .truncationMode(.tail)
+                        .minimumScaleFactor(task.id == PillCatalog.systemMonitorPillId ? 0.8 : 1)
                         .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.leading, task.id == PillCatalog.systemMonitorPillId ? 32 : 0)
+                        .padding(.trailing, task.id == PillCatalog.systemMonitorPillId ? 8 : 0)
                 }
                 .frame(maxWidth: .infinity)
                 .frame(height: 28)

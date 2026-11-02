@@ -38,6 +38,12 @@ struct IslandRootView: View {
 struct CornerBot: View {
     @ObservedObject var state: AppState
 
+    #if !APPSTORE
+    private var isSystemMonitorView: Bool { state.mode == .expanded && state.view == .systemMonitor }
+    #else
+    private var isSystemMonitorView: Bool { false }
+    #endif
+
     var body: some View {
         let p = state.islandPlacement
         let upload = UploadSequenceEngine.shared
@@ -49,13 +55,15 @@ struct CornerBot: View {
             ? min(300, 240 + CGFloat(state.chatHistory.count) * 40) : fixedH
         let hidden = state.mode == .expanded && (state.view == .greeting
             || (upload.isActive && [.upload, .uploading, .choose].contains(state.view)))
-        BotPlacement(state: state, islandW: w, islandH: h,
-                     shift: CGSize(width: p.isRight ? w - box : 0, height: p.isBottom ? h - box : 0),
-                     damping: 0.92)
+        if !isSystemMonitorView {
+            BotPlacement(state: state, islandW: w, islandH: h,
+                 shift: CGSize(width: p.isRight ? w - box : 0, height: p.isBottom ? h - box : 0),
+                 damping: 0.92)
             .frame(width: box, height: box)
             .opacity(hidden ? 0 : 1)
             .animation(.easeInOut(duration: 0.25), value: hidden)
             .allowsHitTesting(false)
+        }
     }
 }
 
@@ -91,6 +99,21 @@ struct IslandContainer: View {
         let base: CGFloat = 240
         let perMsg: CGFloat = 40
         return min(300, base + CGFloat(state.chatHistory.count) * perMsg)
+    }
+
+    #if !APPSTORE
+    private var isSystemMonitorView: Bool { state.mode == .expanded && state.view == .systemMonitor }
+    #else
+    private var isSystemMonitorView: Bool { false }
+    #endif
+
+    private var compactMonitorVisible: Bool {
+        #if !APPSTORE
+        state.mode == .compact && !state.islandPlacement.isCorner
+            && state.activeIntegrations.contains(PillCatalog.systemMonitorPillId)
+        #else
+        false
+        #endif
     }
 
     /// Pixels the content must be pushed down to clear the concave ear transparent area.
@@ -178,7 +201,7 @@ struct IslandContainer: View {
             // fire from the current position (e.g. choose at 60,101) when canvas deactivates.
             // Hidden during upload canvas or greeting (both draw their own Mochi).
             // In a corner, Mochi is drawn by IslandRootView (CornerBot), over the island.
-            if !state.islandPlacement.isCorner {
+            if !state.islandPlacement.isCorner && !isSystemMonitorView {
             BotPlacement(state: state, islandW: islandWidth, islandH: islandHeight)
                 // Keep idle animations inside the resting strip. Expanded views
                 // retain the panel's full height for particles and hands.
@@ -189,6 +212,13 @@ struct IslandContainer: View {
                 .opacity(uploadActive || greetingActive ? 0 : 1)
                 .animation(.easeInOut(duration: 0.25), value: uploadActive || greetingActive)
             }
+
+            #if !APPSTORE
+            if compactMonitorVisible {
+                SystemMonitorCompactView()
+                    .frame(width: islandWidth, height: islandHeight)
+            }
+            #endif
 
             CountdownBar(state: state, islandW: islandWidth)
 
@@ -210,7 +240,7 @@ struct IslandContainer: View {
 
             Group {
                 // In a corner the tile holds Mochi alone: no room for the mini Mochis.
-                if state.mode == .compact && !state.islandPlacement.isCorner {
+                if state.mode == .compact && !state.islandPlacement.isCorner && !compactMonitorVisible {
                     CompactMiniGrid(state: state)
                         .scaleEffect(IslandRestingLayout(width: islandWidth, height: islandHeight).miniGridScale)
                         .position(x: islandWidth - 40, y: islandHeight / 2)
@@ -249,6 +279,15 @@ struct IslandContainer: View {
             withAnimation(openSpring) {
                 islandWidth  = w
                 islandHeight = newView == .prompt ? chatPromptHeight : h
+            }
+        }
+        .onChange(of: compactMonitorVisible) { _, _ in
+            guard state.mode == .compact else { return }
+            let (w, h) = islandSize(mode: state.mode, view: state.view,
+                                    nw: state.notchWidth, nh: state.notchHeight)
+            withAnimation(openSpring) {
+                islandWidth = w
+                islandHeight = h
             }
         }
         .onChange(of: state.chatHistory.count) { _, _ in
@@ -639,8 +678,13 @@ struct IslandContentView: View {
                     // Views that fill available height instead of the fixed 98pt content frame:
                     // chat (prompt) is always flexible; mail is flexible only when active so
                     // it doesn't push the ZStack taller when inactive.
+                    #if !APPSTORE
+                    let isMonitorTall = v == .systemMonitor && active
+                    #else
+                    let isMonitorTall = false
+                    #endif
                     let isTall = v == .prompt || ((v == .mail || v == .whatsNew) && active)
-                        || (v == .overview && active && cornerHome)
+                        || (v == .overview && active && cornerHome) || isMonitorTall
                     let anim: Animation = active
                         ? .spring(response: 0.4, dampingFraction: 0.8).delay(0.16)
                         : .easeIn(duration: 0.16)
@@ -696,6 +740,15 @@ struct IslandHeader: View {
                     }
                     #endif
                 })
+                #if !APPSTORE
+                if state.activeIntegrations.contains(PillCatalog.systemMonitorPillId) {
+                    TabButton(icon: "chart.bar.xaxis", view: .systemMonitor, state: state, preAction: {
+                        state.setFocus(PillCatalog.systemMonitorPillId)
+                    })
+                    .help(String(localized: "hub.page.system-monitor"))
+                    .accessibilityLabel(String(localized: "hub.page.system-monitor"))
+                }
+                #endif
                 TabButton(icon: "plus", view: .upload, state: state)
             }
             .padding(.leading, 14)

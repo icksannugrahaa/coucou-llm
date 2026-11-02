@@ -776,6 +776,13 @@ final class AppState: ObservableObject {
     func setFocus(_ id: String) {
         guard let idx = tasks.firstIndex(where: { $0.id == id }) else { return }
         focusId = id
+#if !APPSTORE
+        if id == PillCatalog.systemMonitorPillId {
+            view = .systemMonitor
+        } else if view == .systemMonitor {
+            view = .overview
+        }
+#endif
         tasks[idx].pillBadge = nil  // clear badge when user brings task to focus
     }
 

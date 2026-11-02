@@ -2214,6 +2214,7 @@ enum MailLayout {
 
 // MARK: - islandSize (takes real notch dimensions)
 
+@MainActor
 func islandSize(mode: IslandMode, view: IslandView,
                 progress: Double = 0,
                 nw: CGFloat = IslandConst.notchWidth,
@@ -2222,7 +2223,14 @@ func islandSize(mode: IslandMode, view: IslandView,
     switch mode {
     // In a corner, resting or compact: a square tile with Mochi alone.
     case .hidden:   return corner ? (IslandPlacement.tile, IslandPlacement.tile) : (nw, nh)
-    case .compact:  return corner ? (IslandPlacement.tile, IslandPlacement.tile) : (nw + 160, nh)
+    case .compact:
+        if corner { return (IslandPlacement.tile, IslandPlacement.tile) }
+        #if !APPSTORE
+        let extra: CGFloat = AppState.shared.activeIntegrations.contains(PillCatalog.systemMonitorPillId) ? 328 : 160
+        #else
+        let extra: CGFloat = 160
+        #endif
+        return (nw + extra, nh)
     case .expanded:
         if corner && view == .overview {
             let s = MailLayout.detailHeight != nil ? IslandPlacement.homeReadingSize : IslandPlacement.homeSize
