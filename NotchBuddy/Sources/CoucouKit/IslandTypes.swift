@@ -11,9 +11,9 @@ enum IslandMode: String, CaseIterable {
 enum IslandView: String, CaseIterable {
     case overview, empty, approval, question, error, finished
     case confused, upload, uploading, choose, mail, prompt
-    case searching, result, note, settings, greeting, wardrobe, recap
+    case searching, result, note, settings, greeting, wardrobe, recap, mainMenu
 #if !APPSTORE
-    case systemMonitor
+    case systemMonitor, cleanStorage
 #endif
     case listening    // voice wake detected — "À l'écoute…" with live transcript
     case voiceResult  // voice command executed — "✓ Musique lancée" for ~2 s
@@ -289,9 +289,12 @@ enum IslandConst {
         .update:       ViewLayout(height: 160, botX: 62,  botY: nil, botDiameter: 58, agentMode: .none),
         // After an update: taller, four items then the stats (like mail, it fills the height)
         .whatsNew:     ViewLayout(height: 232, botX: 62,  botY: nil, botDiameter: 58, agentMode: .none),
+        // Main Menu: full-width feature launcher & header pin manager
+        .mainMenu:     ViewLayout(height: 320, botX: 0,   botY: nil, botDiameter: 0,  agentMode: .none),
         ]
         #if !APPSTORE
         layouts[.systemMonitor] = ViewLayout(height: 320, botX: 0, botY: nil, botDiameter: 0, agentMode: .none)
+        layouts[.cleanStorage] = ViewLayout(height: 320, botX: 0, botY: nil, botDiameter: 0, agentMode: .none)
         #endif
         return layouts
     }()

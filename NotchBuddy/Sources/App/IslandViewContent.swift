@@ -27,8 +27,10 @@ struct IslandViewContent: View {
         case .greeting:  EmptyView()  // GreetingCanvasView overlaid in IslandRootView
         case .wardrobe:  WardrobeView(state: state)
         case .recap:     WeeklyRecapCardView(state: state)
+        case .mainMenu:  MainMenuIslandView(state: state)
     #if !APPSTORE
         case .systemMonitor: SystemMonitorIslandView(state: state)
+        case .cleanStorage: CleanStorageIslandView(state: state)
     #endif
         case .listening:
             #if !APPSTORE

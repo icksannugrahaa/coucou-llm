@@ -10,6 +10,15 @@ final class AppState: ObservableObject {
     // Island state
     @Published var mode: IslandMode = .hidden
     @Published var view: IslandView = .overview
+    @Published var islandEnlarged = false {
+        didSet { NotificationCenter.default.post(name: .islandResize, object: nil) }
+    }
+
+    let headerMenu = HeaderMenuStore()
+
+    #if !APPSTORE
+    let cleanStorage = CleanStorageModel()
+    #endif
 
     // Tasks
     @Published var tasks: [AgentTask] = []
@@ -777,9 +786,7 @@ final class AppState: ObservableObject {
         guard let idx = tasks.firstIndex(where: { $0.id == id }) else { return }
         focusId = id
 #if !APPSTORE
-        if id == PillCatalog.systemMonitorPillId {
-            view = .systemMonitor
-        } else if view == .systemMonitor {
+        if view == .systemMonitor {
             view = .overview
         }
 #endif

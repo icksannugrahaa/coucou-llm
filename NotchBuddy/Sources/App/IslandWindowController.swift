@@ -79,7 +79,7 @@ final class IslandWindowController: NSWindowController {
         let nW = geometry.width
         let nH = geometry.height
 
-        let panelW: CGFloat = 720
+        let panelW: CGFloat = 980
         let panelH: CGFloat = 560
         let origin = AppState.shared.islandPlacement.panelOrigin(
             screen: screen.frame, visible: screen.visibleFrame, panelSize: CGSize(width: panelW, height: panelH))
@@ -348,6 +348,9 @@ final class IslandWindowController: NSWindowController {
 
         // An approval, or an email prepared by voice, stays open until I click.
         #if !APPSTORE
+        fsm.isAutoCollapseSuspended = {
+            AppState.shared.mode == .expanded && (AppState.shared.view == .cleanStorage || AppState.shared.view == .mainMenu)
+        }
         // A WhatsApp reply being typed holds the island open, like a voice mail draft.
         fsm.isHeldOpen = { AppState.shared.pendingApproval != nil || AppState.shared.voiceMailDraft != nil
                            || WhatsAppController.shared.composing }
@@ -2232,11 +2235,16 @@ func islandSize(mode: IslandMode, view: IslandView,
         #endif
         return (nw + extra, nh)
     case .expanded:
+        if AppState.shared.islandEnlarged {
+            let frame = IslandWindowController.currentScreen?.visibleFrame
+            return (min(900, max(1, (frame?.width ?? 980) - 2 * IslandPlacement.margin)),
+                    min(500, max(1, (frame?.height ?? 560) - 2 * IslandPlacement.margin)))
+        }
         if corner && view == .overview {
             let s = MailLayout.detailHeight != nil ? IslandPlacement.homeReadingSize : IslandPlacement.homeSize
             return (s.width, s.height)
         }
-        let layout = IslandConst.viewLayouts[view]!
+        let layout = IslandConst.viewLayouts[view] ?? ViewLayout(height: 160, botX: 68, botY: nil, botDiameter: 58, agentMode: .none)
         if view == .question, let h = QuestionLayout.height {
             return (IslandConst.expandedWidth, h)
         }

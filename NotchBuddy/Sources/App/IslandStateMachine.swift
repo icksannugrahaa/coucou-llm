@@ -21,6 +21,12 @@ final class IslandStateMachine {
     /// When non-nil and returns true, timers and mouse-leave never auto-collapse or hide the island.
     var isHeldOpen: (() -> Bool)?
 
+    /// Suppresses automatic dismissal only; explicit collapse remains available.
+    var isAutoCollapseSuspended: (() -> Bool)?
+    private var preventsAutomaticDismissal: Bool {
+        isHeldOpen?() == true || isAutoCollapseSuspended?() == true
+    }
+
     /// home → petit delay (seconds), kept in sync with the auto-close preference.
     var homeToPetitDelay: TimeInterval = 15 {
         didSet {
@@ -108,9 +114,9 @@ final class IslandStateMachine {
         case .petit:
             schedulePetitHide()
         case .home:
-            if isHeldOpen?() != true { scheduleHomeCollapse() }
+            if !preventsAutomaticDismissal { scheduleHomeCollapse() }
         case .coucou:
-            if isHeldOpen?() != true {
+            if !preventsAutomaticDismissal {
                 // Interrupt greeting immediately → compact (overrides 10s auto-collapse)
                 greetCollapseWork?.cancel(); greetCollapseWork = nil
                 transition(to: .petit)
@@ -192,7 +198,7 @@ final class IslandStateMachine {
     private func scheduleGreetCollapse(delay: TimeInterval) {
         greetCollapseWork?.cancel()
         let item = DispatchWorkItem { [weak self] in
-            guard let self, self.state == .coucou else { return }
+            guard let self, self.state == .coucou, !self.preventsAutomaticDismissal else { return }
             self.transition(to: .petit)
         }
         greetCollapseWork = item
@@ -212,7 +218,7 @@ final class IslandStateMachine {
     private func schedulePetitHide() {
         petitHideWork?.cancel()
         let item = DispatchWorkItem { [weak self] in
-            guard let self, self.state == .petit, !(self.isHeldOpen?() ?? false) else { return }
+            guard let self, self.state == .petit, !self.preventsAutomaticDismissal else { return }
             self.transition(to: .hidden)
         }
         petitHideWork = item
@@ -222,7 +228,7 @@ final class IslandStateMachine {
     private func scheduleHomeCollapse() {
         homeCollapseWork?.cancel()
         let item = DispatchWorkItem { [weak self] in
-            guard let self, self.state == .home, !(self.isHeldOpen?() ?? false) else { return }
+            guard let self, self.state == .home, !self.preventsAutomaticDismissal else { return }
             self.openedByHover = false
             self.transition(to: .petit)
         }
