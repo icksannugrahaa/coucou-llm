@@ -25,6 +25,7 @@ enum HeaderMenuItem: String, CaseIterable, Identifiable, Codable, Sendable {
     case prompt
     case systemMonitor
     case cleanStorage
+    case launch
     case claudePlan
     case upload
     case settings
@@ -35,7 +36,7 @@ enum HeaderMenuItem: String, CaseIterable, Identifiable, Codable, Sendable {
 
     var defaultSide: HeaderMenuSide {
         switch self {
-        case .overview, .prompt, .systemMonitor, .cleanStorage:
+        case .overview, .prompt, .systemMonitor, .cleanStorage, .launch:
             return .left
         case .claudePlan, .upload, .settings, .sound, .enlarge:
             return .right
@@ -48,6 +49,7 @@ enum HeaderMenuItem: String, CaseIterable, Identifiable, Codable, Sendable {
         case .prompt: "Chat"
         case .systemMonitor: "System Monitor"
         case .cleanStorage: "Clean Storage"
+        case .launch: "Launch Session"
         case .claudePlan: "Claude / Codex"
         case .upload: "Upload Files"
         case .settings: "Settings"
@@ -62,6 +64,7 @@ enum HeaderMenuItem: String, CaseIterable, Identifiable, Codable, Sendable {
         case .prompt: "Ask AI / chat"
         case .systemMonitor: "CPU, RAM & processes"
         case .cleanStorage: "Disk & dev sweeper"
+        case .launch: "New Claude Code session"
         case .claudePlan: "Usage plan pill"
         case .upload: "Attach & share files"
         case .settings: "App preferences"
@@ -76,6 +79,7 @@ enum HeaderMenuItem: String, CaseIterable, Identifiable, Codable, Sendable {
         case .prompt: "bubble.left.fill"
         case .systemMonitor: "chart.bar.xaxis"
         case .cleanStorage: "externaldrive"
+        case .launch: "terminal"
         case .claudePlan: "sparkles"
         case .upload: "plus"
         case .settings: "gearshape"
@@ -93,8 +97,9 @@ enum HeaderMenuItem: String, CaseIterable, Identifiable, Codable, Sendable {
         #if !APPSTORE
         case .systemMonitor: return .systemMonitor
         case .cleanStorage: return .cleanStorage
+        case .launch: return .launch
         #else
-        case .systemMonitor, .cleanStorage: return nil
+        case .systemMonitor, .cleanStorage, .launch: return nil
         #endif
         case .claudePlan, .sound, .enlarge: return nil
         }
@@ -111,7 +116,7 @@ enum HeaderMenuItem: String, CaseIterable, Identifiable, Codable, Sendable {
             #else
             return false
             #endif
-        case .cleanStorage:
+        case .cleanStorage, .launch:
             #if !APPSTORE
             return true
             #else
@@ -166,6 +171,10 @@ enum HeaderMenuItem: String, CaseIterable, Identifiable, Codable, Sendable {
         case .cleanStorage:
             #if !APPSTORE
             withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { state.view = .cleanStorage }
+            #endif
+        case .launch:
+            #if !APPSTORE
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { state.view = .launch }
             #endif
         case .claudePlan:
             withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { state.view = .overview }

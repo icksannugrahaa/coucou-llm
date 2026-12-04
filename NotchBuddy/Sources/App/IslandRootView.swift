@@ -169,6 +169,15 @@ struct IslandContainer: View {
                         IslandHeader(state: state)
                             .frame(width: islandWidth, height: 34)
                             .offset(y: 8)
+                        #if !APPSTORE
+                        // While a file is dragged over: the sessions it can go to, on the card's right.
+                        if state.view == .upload {
+                            SessionDropTargets(state: state)
+                                .padding(.trailing, 22)
+                                .frame(width: islandWidth, height: max(0, islandHeight - 52), alignment: .trailing)
+                                .offset(y: 42)
+                        }
+                        #endif
                     }
                     .transition(.opacity)
                 } else {
@@ -833,6 +842,12 @@ struct IslandHeader: View {
             TabButton(icon: "externaldrive", view: .cleanStorage, state: state)
                 .help("Clean Storage")
                 .accessibilityLabel("Clean Storage")
+            #endif
+        case .launch:
+            #if !APPSTORE
+            TabButton(icon: "terminal", view: .launch, state: state)
+                .help("Launch Claude Code session")
+                .accessibilityLabel("Launch Session")
             #endif
         case .claudePlan:
             #if !APPSTORE
