@@ -13,7 +13,7 @@ enum IslandView: String, CaseIterable {
     case confused, upload, uploading, choose, mail, prompt
     case searching, result, note, settings, greeting, wardrobe, recap, mainMenu
 #if !APPSTORE
-    case systemMonitor, cleanStorage
+    case systemMonitor, cleanStorage, clips, totp, devTools, passwords
 #endif
     case listening    // voice wake detected — "À l'écoute…" with live transcript
     case voiceResult  // voice command executed — "✓ Musique lancée" for ~2 s
@@ -273,7 +273,7 @@ enum IslandConst {
         .error:     ViewLayout(height: 160, botX: 62,  botY: nil, botDiameter: 58, agentMode: .column),
         .finished:  ViewLayout(height: 160, botX: 62,  botY: nil, botDiameter: 58, agentMode: .column),
         .confused:  ViewLayout(height: 160, botX: 76,  botY: nil, botDiameter: 66, agentMode: .column),
-        .upload:    ViewLayout(height: 176, botX: 140, botY: 104, botDiameter: 62, agentMode: .column),
+        .upload:    ViewLayout(height: 320, botX: 0,   botY: nil, botDiameter: 0,  agentMode: .none),
         .uploading: ViewLayout(height: 176, botX: 46,  botY: 118, botDiameter: 20, agentMode: .none),
         .choose:    ViewLayout(height: 176, botX: 60,  botY: 101, botDiameter: 52, agentMode: .column),
         .mail:      ViewLayout(height: 240, botX: 56,  botY: nil, botDiameter: 46, agentMode: .column),
@@ -305,6 +305,10 @@ enum IslandConst {
         #if !APPSTORE
         layouts[.systemMonitor] = ViewLayout(height: 320, botX: 0, botY: nil, botDiameter: 0, agentMode: .none)
         layouts[.cleanStorage] = ViewLayout(height: 320, botX: 0, botY: nil, botDiameter: 0, agentMode: .none)
+        layouts[.clips] = ViewLayout(height: 320, botX: 0, botY: nil, botDiameter: 0, agentMode: .none)
+        layouts[.totp] = ViewLayout(height: 320, botX: 0, botY: nil, botDiameter: 0, agentMode: .none)
+        layouts[.devTools] = ViewLayout(height: 320, botX: 0, botY: nil, botDiameter: 0, agentMode: .none)
+        layouts[.passwords] = ViewLayout(height: 320, botX: 0, botY: nil, botDiameter: 0, agentMode: .none)
         #endif
         return layouts
     }()

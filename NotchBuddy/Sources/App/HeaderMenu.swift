@@ -25,6 +25,10 @@ enum HeaderMenuItem: String, CaseIterable, Identifiable, Codable, Sendable {
     case prompt
     case systemMonitor
     case cleanStorage
+    case clips
+    case totp
+    case devTools
+    case passwords
     case launch
     case claudePlan
     case upload
@@ -36,9 +40,9 @@ enum HeaderMenuItem: String, CaseIterable, Identifiable, Codable, Sendable {
 
     var defaultSide: HeaderMenuSide {
         switch self {
-        case .overview, .prompt, .systemMonitor, .cleanStorage, .launch:
+        case .overview, .prompt, .systemMonitor, .cleanStorage, .clips, .totp, .devTools, .launch:
             return .left
-        case .claudePlan, .upload, .settings, .sound, .enlarge:
+        case .passwords, .claudePlan, .upload, .settings, .sound, .enlarge:
             return .right
         }
     }
@@ -49,9 +53,13 @@ enum HeaderMenuItem: String, CaseIterable, Identifiable, Codable, Sendable {
         case .prompt: "Chat"
         case .systemMonitor: "System Monitor"
         case .cleanStorage: "Clean Storage"
+        case .clips: "Copies"
+        case .totp: "2FA / TOTP"
+        case .devTools: "Dev Tools"
+        case .passwords: "Passwords"
         case .launch: "Launch Session"
         case .claudePlan: "Claude / Codex"
-        case .upload: "Upload Files"
+        case .upload: "Files & Shelf"
         case .settings: "Settings"
         case .sound: "Sound"
         case .enlarge: "Expand Island"
@@ -64,9 +72,13 @@ enum HeaderMenuItem: String, CaseIterable, Identifiable, Codable, Sendable {
         case .prompt: "Ask AI / chat"
         case .systemMonitor: "CPU, RAM & processes"
         case .cleanStorage: "Disk & dev sweeper"
+        case .clips: "Recent & kept clipboard"
+        case .totp: "Live 30s 2FA codes"
+        case .devTools: "JSON, Timestamp & Color"
+        case .passwords: "Generator & Keychain vault"
         case .launch: "New Claude Code session"
         case .claudePlan: "Usage plan pill"
-        case .upload: "Attach & share files"
+        case .upload: "Shelf, paste, drag & upload"
         case .settings: "App preferences"
         case .sound: "Toggle audio effects"
         case .enlarge: "Toggle wide island"
@@ -79,9 +91,13 @@ enum HeaderMenuItem: String, CaseIterable, Identifiable, Codable, Sendable {
         case .prompt: "bubble.left.fill"
         case .systemMonitor: "chart.bar.xaxis"
         case .cleanStorage: "externaldrive"
+        case .clips: "doc.on.clipboard"
+        case .totp: "lock.shield"
+        case .devTools: "wrench.and.screwdriver"
+        case .passwords: "key.fill"
         case .launch: "terminal"
         case .claudePlan: "sparkles"
-        case .upload: "plus"
+        case .upload: "tray.and.arrow.down"
         case .settings: "gearshape"
         case .sound: "speaker.wave.2"
         case .enlarge: "arrow.up.left.and.arrow.down.right"
@@ -97,9 +113,13 @@ enum HeaderMenuItem: String, CaseIterable, Identifiable, Codable, Sendable {
         #if !APPSTORE
         case .systemMonitor: return .systemMonitor
         case .cleanStorage: return .cleanStorage
+        case .clips: return .clips
+        case .totp: return .totp
+        case .devTools: return .devTools
+        case .passwords: return .passwords
         case .launch: return .launch
         #else
-        case .systemMonitor, .cleanStorage, .launch: return nil
+        case .systemMonitor, .cleanStorage, .clips, .totp, .devTools, .passwords, .launch: return nil
         #endif
         case .claudePlan, .sound, .enlarge: return nil
         }
@@ -116,7 +136,7 @@ enum HeaderMenuItem: String, CaseIterable, Identifiable, Codable, Sendable {
             #else
             return false
             #endif
-        case .cleanStorage, .launch:
+        case .cleanStorage, .clips, .totp, .devTools, .passwords, .launch:
             #if !APPSTORE
             return true
             #else
@@ -171,6 +191,22 @@ enum HeaderMenuItem: String, CaseIterable, Identifiable, Codable, Sendable {
         case .cleanStorage:
             #if !APPSTORE
             withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { state.view = .cleanStorage }
+            #endif
+        case .clips:
+            #if !APPSTORE
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { state.view = .clips }
+            #endif
+        case .totp:
+            #if !APPSTORE
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { state.view = .totp }
+            #endif
+        case .devTools:
+            #if !APPSTORE
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { state.view = .devTools }
+            #endif
+        case .passwords:
+            #if !APPSTORE
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { state.view = .passwords }
             #endif
         case .launch:
             #if !APPSTORE
@@ -311,12 +347,17 @@ struct MainMenuIslandView: View {
                 .help("Pin all available features to the header")
             }
 
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 10) {
-                    sectionView(side: .left, items: leftItems)
-                    sectionView(side: .right, items: rightItems)
-                }
+            HStack(alignment: .top, spacing: 10) {
+                sectionColumn(side: .left, items: leftItems)
+
+                Rectangle()
+                    .fill(Color.white.opacity(0.09))
+                    .frame(width: 1)
+                    .padding(.vertical, 2)
+
+                sectionColumn(side: .right, items: rightItems)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .font(.system(size: 11))
         .padding(.horizontal, 14)
@@ -324,8 +365,8 @@ struct MainMenuIslandView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    private func sectionView(side: HeaderMenuSide, items: [HeaderMenuItem]) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+    private func sectionColumn(side: HeaderMenuSide, items: [HeaderMenuItem]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(side.title)
                     .font(.system(size: 10, weight: .semibold))
@@ -333,15 +374,26 @@ struct MainMenuIslandView: View {
                 Text("(\(items.filter { menu.isPinned($0) }.count)/\(items.count) pinned)")
                     .font(.system(size: 9))
                     .foregroundStyle(Color(hex: "#6B7280"))
-                Spacer()
+                Spacer(minLength: 0)
             }
 
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
-                ForEach(items) { item in
-                    menuTile(item)
+            if items.isEmpty {
+                Text("No items on \(side.title)")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Color(hex: "#6B7280"))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            } else {
+                ScrollView(.vertical, showsIndicators: false) {
+                    LazyVStack(spacing: 5) {
+                        ForEach(items) { item in
+                            menuTile(item)
+                        }
+                    }
+                    .padding(.bottom, 2)
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func menuTile(_ item: HeaderMenuItem) -> some View {

@@ -39,9 +39,9 @@ struct CornerBot: View {
     @ObservedObject var state: AppState
 
     #if !APPSTORE
-    private var isSystemMonitorView: Bool { state.mode == .expanded && (state.view == .systemMonitor || state.view == .cleanStorage || state.view == .mainMenu) }
+    private var isSystemMonitorView: Bool { state.mode == .expanded && (state.view == .systemMonitor || state.view == .cleanStorage || state.view == .clips || state.view == .totp || state.view == .devTools || state.view == .passwords || state.view == .upload || state.view == .mainMenu) }
     #else
-    private var isSystemMonitorView: Bool { state.mode == .expanded && state.view == .mainMenu }
+    private var isSystemMonitorView: Bool { state.mode == .expanded && (state.view == .upload || state.view == .mainMenu) }
     #endif
 
     var body: some View {
@@ -105,9 +105,9 @@ struct IslandContainer: View {
     }
 
     #if !APPSTORE
-    private var isSystemMonitorView: Bool { state.mode == .expanded && (state.view == .systemMonitor || state.view == .cleanStorage || state.view == .mainMenu) }
+    private var isSystemMonitorView: Bool { state.mode == .expanded && (state.view == .systemMonitor || state.view == .cleanStorage || state.view == .clips || state.view == .totp || state.view == .devTools || state.view == .passwords || state.view == .upload || state.view == .mainMenu) }
     #else
-    private var isSystemMonitorView: Bool { state.mode == .expanded && state.view == .mainMenu }
+    private var isSystemMonitorView: Bool { state.mode == .expanded && (state.view == .upload || state.view == .mainMenu) }
     #endif
 
     private var compactMonitorVisible: Bool {
@@ -691,9 +691,9 @@ struct IslandContentView: View {
                     // chat (prompt) is always flexible; mail is flexible only when active so
                     // it doesn't push the ZStack taller when inactive.
                     #if !APPSTORE
-                    let isMonitorTall = (v == .systemMonitor || v == .cleanStorage || v == .mainMenu) && active
+                    let isMonitorTall = (v == .systemMonitor || v == .cleanStorage || v == .clips || v == .totp || v == .devTools || v == .passwords || v == .upload || v == .mainMenu) && active
                     #else
-                    let isMonitorTall = v == .mainMenu && active
+                    let isMonitorTall = (v == .upload || v == .mainMenu) && active
                     #endif
                     let isTall = v == .prompt || ((v == .mail || v == .whatsNew) && active)
                         || (v == .overview && active && cornerHome) || isMonitorTall
@@ -843,6 +843,30 @@ struct IslandHeader: View {
                 .help("Clean Storage")
                 .accessibilityLabel("Clean Storage")
             #endif
+        case .clips:
+            #if !APPSTORE
+            TabButton(icon: "doc.on.clipboard", view: .clips, state: state)
+                .help("Copies")
+                .accessibilityLabel("Copies")
+            #endif
+        case .totp:
+            #if !APPSTORE
+            TabButton(icon: "lock.shield", view: .totp, state: state)
+                .help("2FA / TOTP")
+                .accessibilityLabel("2FA / TOTP")
+            #endif
+        case .devTools:
+            #if !APPSTORE
+            TabButton(icon: "wrench.and.screwdriver", view: .devTools, state: state)
+                .help("Dev Tools")
+                .accessibilityLabel("Dev Tools")
+            #endif
+        case .passwords:
+            #if !APPSTORE
+            TabButton(icon: "key.fill", view: .passwords, state: state)
+                .help("Passwords")
+                .accessibilityLabel("Passwords")
+            #endif
         case .launch:
             #if !APPSTORE
             TabButton(icon: "terminal", view: .launch, state: state)
@@ -858,9 +882,9 @@ struct IslandHeader: View {
             }
             #endif
         case .upload:
-            TabButton(icon: "plus", view: .upload, state: state)
-                .help("Upload files")
-                .accessibilityLabel("Upload files")
+            TabButton(icon: "tray.and.arrow.down", view: .upload, state: state)
+                .help("Files & Shelf")
+                .accessibilityLabel("Files & Shelf")
         case .settings:
             Button(action: {
                 withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {

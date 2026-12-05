@@ -15,7 +15,7 @@ struct IslandViewContent: View {
         case .error:     ErrorView(state: state)
         case .finished:  FinishedView(state: state)
         case .confused:  ConfusedView()
-        case .upload:    UploadView(state: state)
+        case .upload:    FileShelfUploadView(state: state)
         case .uploading: UploadingView(state: state)
         case .choose:    ChooseView(state: state)
         case .mail:      MailView(state: state)
@@ -31,6 +31,10 @@ struct IslandViewContent: View {
     #if !APPSTORE
         case .systemMonitor: SystemMonitorIslandView(state: state)
         case .cleanStorage: CleanStorageIslandView(state: state)
+        case .clips: ClipsIslandView(state: state)
+        case .totp: TOTPIslandView(state: state)
+        case .devTools: DevToolsIslandView(state: state)
+        case .passwords: PasswordsIslandView(state: state)
     #endif
         case .listening:
             #if !APPSTORE
