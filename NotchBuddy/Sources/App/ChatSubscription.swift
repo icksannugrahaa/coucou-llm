@@ -15,7 +15,7 @@ extension ChatProvider {
         case .openai:    [.codex]
         case .cursor:    [.cursor]
         case .copilot:   [.copilot]
-        case .ollama, .lmstudio, .deepseek, .qwen, .moonshot: []
+        case .ollama, .lmstudio, .deepseek, .qwen, .moonshot, .custom: []
         }
     }
 
@@ -58,6 +58,7 @@ extension AppState {
         // Never chosen: on when there is no key to use instead (what 0.5.5 did for Claude),
         // and for Cursor and Copilot once their tool is installed.
         if p.subscriptionOnly { return p.installedCLI != nil }
+        if p == .anthropic, AnthropicConnection.current() != nil { return false }
         return (KeychainStore.shared.get(p.keychainKey) ?? "").isEmpty
         #endif
     }
@@ -100,6 +101,7 @@ extension AppState {
     /// The model the chat's picker shows as chosen: the tool's own default ("") when a
     /// tool other than Claude Code answers.
     var pickerModel: String {
-        usesSubscription(chatProvider) && chatProvider != .anthropic ? "" : activeChatModel
+        if usesSubscription(chatProvider) { return chatProvider == .anthropic ? claudeModel : "" }
+        return activeChatModel
     }
 }

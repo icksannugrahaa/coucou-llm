@@ -27,10 +27,22 @@ final class AndroidLinkDefaultsFeatures: AndroidLinkFeatures, @unchecked Sendabl
     static let detailsKey = "androidLinkDetails"
     static let answersKey = "androidLinkAnswers"
     static let usageKey = "androidLinkUsage"
+    static let clipboardKey = "androidLinkClipboard"
+    static let filesKey = "androidLinkFiles"
+    static let notificationsKey = "androidLinkNotifications"
+    static let screenKey = "androidLinkScreen"
+
+    private static func boolDefaultTrue(_ key: String) -> Bool {
+        UserDefaults.standard.object(forKey: key) as? Bool ?? true
+    }
 
     func details() -> Bool { UserDefaults.standard.bool(forKey: Self.detailsKey) }
     func answers() -> Bool { UserDefaults.standard.bool(forKey: Self.answersKey) }
     func usage() -> Bool { UserDefaults.standard.bool(forKey: Self.usageKey) }
+    func clipboard() -> Bool { Self.boolDefaultTrue(Self.clipboardKey) }
+    func files() -> Bool { Self.boolDefaultTrue(Self.filesKey) }
+    func notifications() -> Bool { Self.boolDefaultTrue(Self.notificationsKey) }
+    func screen() -> Bool { Self.boolDefaultTrue(Self.screenKey) }
 }
 
 // MARK: Host
@@ -60,6 +72,87 @@ final class AndroidLinkAppHost: AndroidLinkHost, @unchecked Sendable {
             AndroidLinkService.log("answered a question from the Android phone")
             HookServer.shared.sendQuestionAnswers(
                 AskQuestion.buildAnswers(questions: entry.question.questions, selections: picks), for: entry.id)
+        }
+    }
+
+    func onClientChange(connectedCount: Int, devices: [String], caps: AndroidLinkCaps) {
+        Task { @MainActor in
+            let wasConnected = PhoneBridgeStore.shared.isConnected
+            PhoneBridgeStore.shared.updateClients(count: connectedCount, devices: devices, caps: caps)
+            if connectedCount > 0 && caps.clipboard && !wasConnected {
+                // Push existing Mac Copies backlog (pinned + latest recent) silently so both devices start in sync.
+                ClipKeeper.shared.syncSnapshotToPhone()
+            }
+        }
+    }
+
+    func onClipSync(device: String, id: String, text: String, app: String?, pinned: Bool, ts: UInt64) {
+        Task { @MainActor in
+            let date = ts > 0 ? Date(timeIntervalSince1970: TimeInterval(ts) / 1000.0) : Date()
+            let source = app.flatMap { $0.isEmpty ? nil : $0 } ?? "📱 \(device)"
+            ClipKeeper.shared.receiveRemoteClip(text: text, sourceApp: source, pinned: pinned, date: date)
+        }
+    }
+
+    func onClipPin(id: String, text: String, pinned: Bool) {
+        Task { @MainActor in
+            ClipKeeper.shared.receiveRemotePin(text: text, pinned: pinned)
+        }
+    }
+
+    func onClipRemove(id: String, text: String) {
+        Task { @MainActor in
+            ClipKeeper.shared.receiveRemoteRemove(text: text)
+        }
+    }
+
+    func onFileStart(device: String, id: String, name: String, size: Int, mime: String, sha256: String, chunks: Int) {
+        Task { @MainActor in
+            PhoneBridgeStore.shared.receiveFileStart(device: device, id: id, name: name, size: size, mime: mime, sha256: sha256, chunks: chunks)
+        }
+    }
+
+    func onFileChunk(id: String, seq: Int, data: String) {
+        Task { @MainActor in
+            PhoneBridgeStore.shared.receiveFileChunk(id: id, seq: seq, data: data)
+        }
+    }
+
+    func onFileEnd(id: String) {
+        Task { @MainActor in
+            PhoneBridgeStore.shared.receiveFileEnd(id: id)
+        }
+    }
+
+    func onFileAck(id: String, ok: Bool, error: String?) {
+        Task { @MainActor in
+            PhoneBridgeStore.shared.receiveFileAck(id: id, ok: ok, error: error)
+        }
+    }
+
+    func onPhoneNotif(device: String, id: String, pkg: String, app: String, title: String, text: String, ts: UInt64, canReply: Bool) {
+        Task { @MainActor in
+            PhoneBridgeStore.shared.receivePhoneNotification(
+                device: device, id: id, pkg: pkg, app: app, title: title, text: text, ts: ts, canReply: canReply
+            )
+        }
+    }
+
+    func onPhoneNotifRemoved(id: String) {
+        Task { @MainActor in
+            PhoneBridgeStore.shared.removePhoneNotification(id: id)
+        }
+    }
+
+    func onScreenState(device: String, active: Bool, width: Int, height: Int, controlReady: Bool, error: String?) {
+        Task { @MainActor in
+            PhoneBridgeStore.shared.receiveScreenState(active: active, width: width, height: height, controlReady: controlReady, error: error)
+        }
+    }
+
+    func onScreenFrame(seq: Int, width: Int, height: Int, data: String) {
+        Task { @MainActor in
+            PhoneBridgeStore.shared.receiveScreenFrame(seq: seq, width: width, height: height, data: data)
         }
     }
 }
@@ -182,6 +275,32 @@ final class AndroidLinkService: ObservableObject {
         hub?.kickAll(code: "closed", message: "settings changed")
     }
 
+    // MARK: Cross-device sends (Mac → Android)
+
+    func sendClipboardSync(id: String, text: String, app: String?, pinned: Bool, ts: UInt64, silent: Bool = false) {
+        hub?.sendClipboardSync(id: id, text: text, app: app, pinned: pinned, ts: ts, silent: silent)
+    }
+
+    func sendClipboardPin(id: String, text: String, pinned: Bool) {
+        hub?.sendClipboardPin(id: id, text: text, pinned: pinned)
+    }
+
+    func sendClipboardRemove(id: String, text: String) {
+        hub?.sendClipboardRemove(id: id, text: text)
+    }
+
+    func sendFileLine(_ payload: [String: Any]) {
+        hub?.sendFileLine(payload)
+    }
+
+    func sendNotificationLine(_ payload: [String: Any]) {
+        hub?.sendNotificationLine(payload)
+    }
+
+    func sendScreenLine(_ payload: [String: Any]) {
+        hub?.sendScreenLine(payload)
+    }
+
     // MARK: From the island to the phones
 
     /// Event driven: the island's state changes, debounced, are published. Nothing else wakes this up.
@@ -269,9 +388,57 @@ final class AndroidLinkService: ObservableObject {
 // MARK: Network
 
 enum AndroidLinkNetwork {
-    /// This Mac's address on the local network: the one the system would use to reach the outside.
-    /// Connecting a UDP socket sends nothing; it only makes the system pick the interface.
+    /// This Mac's address on the local Wi-Fi/Ethernet network.
+    /// Prefers physical broadcast LAN interfaces (`en0`, `en*`) over VPN tunnels (`utun*`, e.g. WARP/Tailscale)
+    /// so paired phones on the same Wi-Fi can reach this Mac even while a VPN is connected.
     static func lanAddress() -> String? {
+        if let physical = physicalLanIPv4() { return physical }
+        return defaultRouteIPv4()
+    }
+
+    private static func physicalLanIPv4() -> String? {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return nil }
+        defer { freeifaddrs(ifaddr) }
+
+        var candidates: [(priority: Int, ip: String)] = []
+        var ptr: UnsafeMutablePointer<ifaddrs>? = first
+        while let current = ptr {
+            let iface = current.pointee
+            let flags = Int32(iface.ifa_flags)
+            let isUp = (flags & IFF_UP) != 0 && (flags & IFF_RUNNING) != 0
+            let isLoopback = (flags & IFF_LOOPBACK) != 0
+            let isPointToPoint = (flags & IFF_POINTOPOINT) != 0
+            if isUp, !isLoopback, !isPointToPoint,
+               let addr = iface.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET) {
+                let name = String(cString: iface.ifa_name)
+                var sin = addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+                let bytes = withUnsafeBytes(of: &sin.sin_addr) { Array($0) }
+                // Exclude loopback (127/8) and link-local (169.254/16); require private LAN IPv4.
+                let isPrivateLAN = bytes.count == 4
+                    && AndroidLinkProtocol.isLocal(ipv4: bytes)
+                    && bytes[0] != 127
+                    && !(bytes[0] == 169 && bytes[1] == 254)
+                if isPrivateLAN {
+                    var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                    var addrCopy = sin.sin_addr
+                    if inet_ntop(AF_INET, &addrCopy, &buf, socklen_t(INET_ADDRSTRLEN)) != nil {
+                        let ip = String(cString: buf)
+                        let prio: Int
+                        if name == "en0" { prio = 0 }
+                        else if name.hasPrefix("en") { prio = 1 }
+                        else if name.hasPrefix("bridge") { prio = 2 }
+                        else { prio = 3 }
+                        candidates.append((prio, ip))
+                    }
+                }
+            }
+            ptr = iface.ifa_next
+        }
+        return candidates.sorted { $0.priority < $1.priority }.first?.ip
+    }
+
+    private static func defaultRouteIPv4() -> String? {
         let fd = socket(AF_INET, SOCK_DGRAM, 0)
         guard fd >= 0 else { return nil }
         defer { close(fd) }

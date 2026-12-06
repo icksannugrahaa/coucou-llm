@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 import com.coucou.android.MainActivity
 import com.coucou.android.core.LaunchScreen
+import com.coucou.android.core.PendingLaunch
 
 /**
  * Where our own notification actions, the island's Allow and the widget rows and buttons land. It is not exported, so no other app can start it;
@@ -21,6 +22,7 @@ class LaunchActivity : Activity() {
         when {
             session != null -> model.launch.requestSession(session)
             intent.hasExtra(EXTRA_SCREEN) -> LaunchScreen.parse(intent.getStringExtra(EXTRA_SCREEN))?.let { model.launch.requestScreen(it) }
+            intent.hasExtra(EXTRA_SYNC_ACTION) -> PendingLaunch.SyncAction.parse(intent.getStringExtra(EXTRA_SYNC_ACTION))?.let { model.launch.requestSyncAction(it) }
             else -> model.launch.request(intent.getStringExtra(Notifications.EXTRA_FP), intent.getBooleanExtra(Notifications.EXTRA_ALLOW, false))
         }
         startActivity(
@@ -36,5 +38,8 @@ class LaunchActivity : Activity() {
 
         /** The key of the [LaunchScreen] a widget button opens. */
         const val EXTRA_SCREEN = "screen"
+
+        /** The key of the [PendingLaunch.SyncAction] a Sync Hub notification button runs. */
+        const val EXTRA_SYNC_ACTION = "sync_action"
     }
 }

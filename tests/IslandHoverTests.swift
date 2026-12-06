@@ -55,7 +55,28 @@ enum IslandHoverTests {
         try await Task.sleep(for: .milliseconds(600))
         precondition(alert.state == .home)
 
-        print("Island open on hover: 6 cases passed")
+        // Starting a directory scan also defeats an already scheduled close timer.
+        let scanning = machine()
+        var browsingStorage = false
+        scanning.isAutoCollapseSuspended = { browsingStorage }
+        scanning.mouseEntered()
+        scanning.mouseLeft()
+        browsingStorage = true
+        try await Task.sleep(for: .milliseconds(600))
+        precondition(scanning.state == .home)
+        scanning.mouseLeft()
+        try await Task.sleep(for: .milliseconds(600))
+        precondition(scanning.state == .home)
+        scanning.collapse()
+        precondition(scanning.state == .petit, "Manual close must remain available")
+
+        // Returning to another tab restores normal auto-close.
+        scanning.mouseEntered()
+        browsingStorage = false
+        scanning.mouseLeft()
+        try await waitFor(.petit, scanning, timeout: 5)
+
+        print("Island open on hover: 8 cases passed")
     }
 
     @MainActor

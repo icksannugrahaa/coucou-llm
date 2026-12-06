@@ -86,6 +86,10 @@ struct AndroidLinkCaps: Equatable, Sendable {
     var details = false
     var answers = false
     var usage = false
+    var clipboard = false
+    var files = false
+    var notifications = false
+    var screen = false
 
     /// The `caps` of the welcome line, in the Rust order; empty means the field is left out.
     var offered: [String] {
@@ -93,6 +97,10 @@ struct AndroidLinkCaps: Equatable, Sendable {
         if details { list.append("details") }
         if answers { list.append("answers") }
         if usage { list.append("usage") }
+        if clipboard { list.append("clipboard") }
+        if files { list.append("files") }
+        if notifications { list.append("notifications") }
+        if screen { list.append("screen") }
         return list
     }
 }
@@ -113,6 +121,33 @@ protocol AndroidLinkHost: AnyObject, Sendable {
     /// the question's options. Only called for the question still pending; the app builds the agent's
     /// `{question: label}` shape with the island's own `AskQuestion.buildAnswers`.
     func answer(requestId: String, picks: [[String]])
+    func onClientChange(connectedCount: Int, devices: [String], caps: AndroidLinkCaps)
+    func onClipSync(device: String, id: String, text: String, app: String?, pinned: Bool, ts: UInt64)
+    func onClipPin(id: String, text: String, pinned: Bool)
+    func onClipRemove(id: String, text: String)
+    func onFileStart(device: String, id: String, name: String, size: Int, mime: String, sha256: String, chunks: Int)
+    func onFileChunk(id: String, seq: Int, data: String)
+    func onFileEnd(id: String)
+    func onFileAck(id: String, ok: Bool, error: String?)
+    func onPhoneNotif(device: String, id: String, pkg: String, app: String, title: String, text: String, ts: UInt64, canReply: Bool)
+    func onPhoneNotifRemoved(id: String)
+    func onScreenState(device: String, active: Bool, width: Int, height: Int, controlReady: Bool, error: String?)
+    func onScreenFrame(seq: Int, width: Int, height: Int, data: String)
+}
+
+extension AndroidLinkHost {
+    func onClientChange(connectedCount: Int, devices: [String], caps: AndroidLinkCaps) {}
+    func onClipSync(device: String, id: String, text: String, app: String?, pinned: Bool, ts: UInt64) {}
+    func onClipPin(id: String, text: String, pinned: Bool) {}
+    func onClipRemove(id: String, text: String) {}
+    func onFileStart(device: String, id: String, name: String, size: Int, mime: String, sha256: String, chunks: Int) {}
+    func onFileChunk(id: String, seq: Int, data: String) {}
+    func onFileEnd(id: String) {}
+    func onFileAck(id: String, ok: Bool, error: String?) {}
+    func onPhoneNotif(device: String, id: String, pkg: String, app: String, title: String, text: String, ts: UInt64, canReply: Bool) {}
+    func onPhoneNotifRemoved(id: String) {}
+    func onScreenState(device: String, active: Bool, width: Int, height: Int, controlReady: Bool, error: String?) {}
+    func onScreenFrame(seq: Int, width: Int, height: Int, data: String) {}
 }
 
 /// What became of a decision from a phone.
@@ -174,6 +209,7 @@ final class AndroidLinkHub: @unchecked Sendable {
 
     private struct Sub {
         let id: UInt64
+        let device: String
         let send: AndroidLinkSender
         let caps: AndroidLinkCaps
     }
@@ -289,8 +325,8 @@ final class AndroidLinkHub: @unchecked Sendable {
     /// Registers a connection that has authenticated. It is sent what brings it up to date: the
     /// sessions, then the request still waiting, the question (with `answers`) and the usage (with `usage`).
     @discardableResult
-    func subscribe(caps: AndroidLinkCaps, now: UInt64, send: @escaping AndroidLinkSender) -> UInt64 {
-        lock.lock(); defer { lock.unlock() }
+    func subscribe(caps: AndroidLinkCaps, device: String = "", now: UInt64, send: @escaping AndroidLinkSender) -> UInt64 {
+        lock.lock()
         expire(now: now)
         let id = nextSub
         nextSub += 1
@@ -298,13 +334,19 @@ final class AndroidLinkHub: @unchecked Sendable {
         if let a = approval { _ = send(.line(Self.approvalLine(a))) }
         if caps.answers, let q = question { _ = send(.line(Self.questionLine(q))) }
         if caps.usage, let u = usage { _ = send(.line(u)) }
-        subs.append(Sub(id: id, send: send, caps: caps))
+        subs.append(Sub(id: id, device: device, send: send, caps: caps))
+        let snapshot = clientSnapshotLocked()
+        lock.unlock()
+        host.onClientChange(connectedCount: snapshot.count, devices: snapshot.devices, caps: snapshot.caps)
         return id
     }
 
     func unsubscribe(_ id: UInt64) {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
         subs.removeAll { $0.id == id }
+        let snapshot = clientSnapshotLocked()
+        lock.unlock()
+        host.onClientChange(connectedCount: snapshot.count, devices: snapshot.devices, caps: snapshot.caps)
     }
 
     /// Unpaired or switched off: every connection is told and closed.
@@ -314,6 +356,101 @@ final class AndroidLinkHub: @unchecked Sendable {
         subs = []
         lock.unlock()
         for s in gone { _ = s.send(.close(code: code, message: message)) }
+        host.onClientChange(connectedCount: 0, devices: [], caps: AndroidLinkCaps())
+    }
+
+    // MARK: Cross-device broadcasts (Mac → Android)
+
+    func sendClipboardSync(id: String, text: String, app: String?, pinned: Bool, ts: UInt64, silent: Bool = false) {
+        guard !text.isEmpty, AndroidLinkProtocol.length(text) <= AndroidLinkProtocol.maxClipChars else { return }
+        var payload: [String: Any] = ["type": "clipSync", "id": id, "text": text, "pinned": pinned, "ts": ts]
+        if silent { payload["silent"] = true }
+        if let app, !app.isEmpty { payload["app"] = AndroidLinkProtocol.clip(app, 48) }
+        let line = AndroidLinkProtocol.json(payload)
+        lock.lock(); defer { lock.unlock() }
+        broadcast(line, onlyTo: { $0.clipboard })
+    }
+
+    func sendClipboardPin(id: String, text: String, pinned: Bool) {
+        let line = AndroidLinkProtocol.json(["type": "clipPin", "id": id, "text": text, "pinned": pinned])
+        lock.lock(); defer { lock.unlock() }
+        broadcast(line, onlyTo: { $0.clipboard })
+    }
+
+    func sendClipboardRemove(id: String, text: String) {
+        let line = AndroidLinkProtocol.json(["type": "clipRemove", "id": id, "text": text])
+        lock.lock(); defer { lock.unlock() }
+        broadcast(line, onlyTo: { $0.clipboard })
+    }
+
+    func sendFileLine(_ payload: [String: Any]) {
+        let line = AndroidLinkProtocol.json(payload)
+        lock.lock(); defer { lock.unlock() }
+        broadcast(line, onlyTo: { $0.files })
+    }
+
+    func sendNotificationLine(_ payload: [String: Any]) {
+        let line = AndroidLinkProtocol.json(payload)
+        lock.lock(); defer { lock.unlock() }
+        broadcast(line, onlyTo: { $0.notifications })
+    }
+
+    func sendScreenLine(_ payload: [String: Any]) {
+        let line = AndroidLinkProtocol.json(payload)
+        lock.lock(); defer { lock.unlock() }
+        broadcast(line, onlyTo: { $0.screen })
+    }
+
+    // MARK: Cross-device inbound dispatch (Android → Mac)
+
+    func handleClipSync(device: String, id: String, text: String, app: String?, pinned: Bool, ts: UInt64) {
+        host.onClipSync(device: device, id: id, text: text, app: app, pinned: pinned, ts: ts)
+    }
+    func handleClipPin(id: String, text: String, pinned: Bool) {
+        host.onClipPin(id: id, text: text, pinned: pinned)
+    }
+    func handleClipRemove(id: String, text: String) {
+        host.onClipRemove(id: id, text: text)
+    }
+    func handleFileStart(device: String, id: String, name: String, size: Int, mime: String, sha256: String, chunks: Int) {
+        host.onFileStart(device: device, id: id, name: name, size: size, mime: mime, sha256: sha256, chunks: chunks)
+    }
+    func handleFileChunk(id: String, seq: Int, data: String) {
+        host.onFileChunk(id: id, seq: seq, data: data)
+    }
+    func handleFileEnd(id: String) {
+        host.onFileEnd(id: id)
+    }
+    func handleFileAck(id: String, ok: Bool, error: String?) {
+        host.onFileAck(id: id, ok: ok, error: error)
+    }
+    func handlePhoneNotif(device: String, id: String, pkg: String, app: String, title: String, text: String, ts: UInt64, canReply: Bool) {
+        host.onPhoneNotif(device: device, id: id, pkg: pkg, app: app, title: title, text: text, ts: ts, canReply: canReply)
+    }
+    func handlePhoneNotifRemoved(id: String) {
+        host.onPhoneNotifRemoved(id: id)
+    }
+    func handleScreenState(device: String, active: Bool, width: Int, height: Int, controlReady: Bool, error: String?) {
+        host.onScreenState(device: device, active: active, width: width, height: height, controlReady: controlReady, error: error)
+    }
+    func handleScreenFrame(seq: Int, width: Int, height: Int, data: String) {
+        host.onScreenFrame(seq: seq, width: width, height: height, data: data)
+    }
+
+    private func clientSnapshotLocked() -> (count: Int, devices: [String], caps: AndroidLinkCaps) {
+        var agg = AndroidLinkCaps()
+        var names: [String] = []
+        for s in subs {
+            if !s.device.isEmpty { names.append(s.device) }
+            agg.details = agg.details || s.caps.details
+            agg.answers = agg.answers || s.caps.answers
+            agg.usage = agg.usage || s.caps.usage
+            agg.clipboard = agg.clipboard || s.caps.clipboard
+            agg.files = agg.files || s.caps.files
+            agg.notifications = agg.notifications || s.caps.notifications
+            agg.screen = agg.screen || s.caps.screen
+        }
+        return (subs.count, names, agg)
     }
 
     var clients: Int {

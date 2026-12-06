@@ -60,6 +60,18 @@ interface LinkListener {
     fun onChatDelta(id: String, text: String) {}
     fun onChatDone(id: String, text: String?) {}
     fun onChatError(id: String, reason: String, message: String) {}
+    fun onClipSync(msg: ServerMsg.ClipSync) {}
+    fun onClipPin(msg: ServerMsg.ClipPin) {}
+    fun onClipRemove(msg: ServerMsg.ClipRemove) {}
+    fun onFileStart(msg: ServerMsg.FileStart) {}
+    fun onFileChunk(msg: ServerMsg.FileChunk) {}
+    fun onFileEnd(msg: ServerMsg.FileEnd) {}
+    fun onFileAck(msg: ServerMsg.FileAck) {}
+    fun onPhoneNotifDismiss(id: String) {}
+    fun onPhoneNotifReply(id: String, text: String) {}
+    fun onMacNotif(msg: ServerMsg.MacNotif) {}
+    fun onScreenControl(msg: ServerMsg.ScreenControl) {}
+    fun onScreenInput(msg: ServerMsg.ScreenInput) {}
 }
 
 /** What the UI talks to: the real [LinkClient] or the offline [DemoLink]. */
@@ -95,6 +107,18 @@ interface DesktopLink {
     fun chatSend(id: String, model: String, text: String): Boolean = false
     fun chatCancel(id: String) {}
     fun chatReset() {}
+    // Cross-device Sync (Copies, Files, Notifications, Screen)
+    fun sendClipSync(id: String, text: String, app: String?, pinned: Boolean, ts: Long): Boolean = false
+    fun sendClipPin(id: String, text: String, pinned: Boolean): Boolean = false
+    fun sendClipRemove(id: String, text: String): Boolean = false
+    fun sendFileStart(id: String, name: String, size: Int, mime: String, sha256: String, chunks: Int): Boolean = false
+    fun sendFileChunk(id: String, seq: Int, data: String): Boolean = false
+    fun sendFileEnd(id: String): Boolean = false
+    fun sendFileAck(id: String, ok: Boolean, error: String?): Boolean = false
+    fun sendPhoneNotif(id: String, pkg: String, app: String, title: String, text: String, ts: Long, canReply: Boolean): Boolean = false
+    fun sendPhoneNotifRemoved(id: String): Boolean = false
+    fun sendScreenState(active: Boolean, width: Int, height: Int, controlReady: Boolean, error: String?): Boolean = false
+    fun sendScreenFrame(seq: Int, width: Int, height: Int, data: String): Boolean = false
 }
 
 /** Opens the (TLS) connection to the desktop. Swappable so tests can use plain sockets. */
@@ -159,6 +183,10 @@ class LinkClient(
     @Volatile private var relayOffered = false
     /** The computer offered `launch` on this connection. */
     @Volatile private var launchOffered = false
+    @Volatile private var clipboardOffered = false
+    @Volatile private var filesOffered = false
+    @Volatile private var notificationsOffered = false
+    @Volatile private var screenOffered = false
     @Volatile private var socket: Socket? = null
     /** When the last line arrived (the clock of [clockMs]); a liveness check compares it with the moment it asked. */
     @Volatile private var lastInboundMs = 0L
@@ -266,6 +294,29 @@ class LinkClient(
     override fun chatCancel(id: String) { queue(ClientMsg.ChatCancel(id)) }
     override fun chatReset() { queue(ClientMsg.ChatReset) }
 
+    override fun sendClipSync(id: String, text: String, app: String?, pinned: Boolean, ts: Long): Boolean =
+        clipboardOffered && Protocol.CAP_CLIPBOARD in caps && queue(ClientMsg.ClipSync(id, text, app, pinned, ts))
+    override fun sendClipPin(id: String, text: String, pinned: Boolean): Boolean =
+        clipboardOffered && Protocol.CAP_CLIPBOARD in caps && queue(ClientMsg.ClipPin(id, text, pinned))
+    override fun sendClipRemove(id: String, text: String): Boolean =
+        clipboardOffered && Protocol.CAP_CLIPBOARD in caps && queue(ClientMsg.ClipRemove(id, text))
+    override fun sendFileStart(id: String, name: String, size: Int, mime: String, sha256: String, chunks: Int): Boolean =
+        filesOffered && Protocol.CAP_FILES in caps && queue(ClientMsg.FileStart(id, name, size, mime, sha256, chunks))
+    override fun sendFileChunk(id: String, seq: Int, data: String): Boolean =
+        filesOffered && Protocol.CAP_FILES in caps && queue(ClientMsg.FileChunk(id, seq, data))
+    override fun sendFileEnd(id: String): Boolean =
+        filesOffered && Protocol.CAP_FILES in caps && queue(ClientMsg.FileEnd(id))
+    override fun sendFileAck(id: String, ok: Boolean, error: String?): Boolean =
+        filesOffered && Protocol.CAP_FILES in caps && queue(ClientMsg.FileAck(id, ok, error))
+    override fun sendPhoneNotif(id: String, pkg: String, app: String, title: String, text: String, ts: Long, canReply: Boolean): Boolean =
+        notificationsOffered && Protocol.CAP_NOTIFICATIONS in caps && queue(ClientMsg.PhoneNotif(id, pkg, app, title, text, ts, canReply))
+    override fun sendPhoneNotifRemoved(id: String): Boolean =
+        notificationsOffered && Protocol.CAP_NOTIFICATIONS in caps && queue(ClientMsg.PhoneNotifRemoved(id))
+    override fun sendScreenState(active: Boolean, width: Int, height: Int, controlReady: Boolean, error: String?): Boolean =
+        screenOffered && Protocol.CAP_SCREEN in caps && queue(ClientMsg.ScreenState(active, width, height, controlReady, error))
+    override fun sendScreenFrame(seq: Int, width: Int, height: Int, data: String): Boolean =
+        screenOffered && Protocol.CAP_SCREEN in caps && queue(ClientMsg.ScreenFrame(seq, width, height, data))
+
     private fun send(m: ClientMsg) {
         val o = out ?: throw IOException("not connected")
         synchronized(writeLock) {
@@ -314,6 +365,10 @@ class LinkClient(
                 servicesOffered = false
                 relayOffered = false
                 launchOffered = false
+                clipboardOffered = false
+                filesOffered = false
+                notificationsOffered = false
+                screenOffered = false
                 runCatching { socket?.close() }
                 socket = null
                 approvals.clear()
@@ -362,6 +417,10 @@ class LinkClient(
                     servicesOffered = Protocol.CAP_SERVICES in msg.caps
                     relayOffered = Protocol.CAP_RELAY in msg.caps
                     launchOffered = Protocol.CAP_LAUNCH in msg.caps
+                    clipboardOffered = Protocol.CAP_CLIPBOARD in msg.caps
+                    filesOffered = Protocol.CAP_FILES in msg.caps
+                    notificationsOffered = Protocol.CAP_NOTIFICATIONS in msg.caps
+                    screenOffered = Protocol.CAP_SCREEN in msg.caps
                     listener.onState(LinkState.CONNECTED)
                     listener.onWelcome(msg.desktopName, msg.os)
                     listener.onCaps(msg.caps)
@@ -389,6 +448,18 @@ class LinkClient(
                 is ServerMsg.ChatDelta -> listener.onChatDelta(msg.id, msg.text)
                 is ServerMsg.ChatDone -> listener.onChatDone(msg.id, msg.text)
                 is ServerMsg.ChatError -> listener.onChatError(msg.id, msg.reason, msg.message)
+                is ServerMsg.ClipSync -> if (clipboardOffered && Protocol.CAP_CLIPBOARD in caps) listener.onClipSync(msg)
+                is ServerMsg.ClipPin -> if (clipboardOffered && Protocol.CAP_CLIPBOARD in caps) listener.onClipPin(msg)
+                is ServerMsg.ClipRemove -> if (clipboardOffered && Protocol.CAP_CLIPBOARD in caps) listener.onClipRemove(msg)
+                is ServerMsg.FileStart -> if (filesOffered && Protocol.CAP_FILES in caps) listener.onFileStart(msg)
+                is ServerMsg.FileChunk -> if (filesOffered && Protocol.CAP_FILES in caps) listener.onFileChunk(msg)
+                is ServerMsg.FileEnd -> if (filesOffered && Protocol.CAP_FILES in caps) listener.onFileEnd(msg)
+                is ServerMsg.FileAck -> if (filesOffered && Protocol.CAP_FILES in caps) listener.onFileAck(msg)
+                is ServerMsg.PhoneNotifDismiss -> if (notificationsOffered && Protocol.CAP_NOTIFICATIONS in caps) listener.onPhoneNotifDismiss(msg.id)
+                is ServerMsg.PhoneNotifReply -> if (notificationsOffered && Protocol.CAP_NOTIFICATIONS in caps) listener.onPhoneNotifReply(msg.id, msg.text)
+                is ServerMsg.MacNotif -> if (notificationsOffered && Protocol.CAP_NOTIFICATIONS in caps) listener.onMacNotif(msg)
+                is ServerMsg.ScreenControl -> if (screenOffered && Protocol.CAP_SCREEN in caps) listener.onScreenControl(msg)
+                is ServerMsg.ScreenInput -> if (screenOffered && Protocol.CAP_SCREEN in caps) listener.onScreenInput(msg)
                 is ServerMsg.Error -> { listener.onError(msg.code, msg.message); if (msg.code == "auth") { fatal = true; return } }
             }
         }

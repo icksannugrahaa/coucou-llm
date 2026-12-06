@@ -11,7 +11,10 @@ enum IslandMode: String, CaseIterable {
 enum IslandView: String, CaseIterable {
     case overview, empty, approval, question, error, finished
     case confused, upload, uploading, choose, mail, prompt
-    case searching, result, note, settings, greeting, wardrobe, recap
+    case searching, result, note, settings, greeting, wardrobe, recap, mainMenu
+#if !APPSTORE
+    case systemMonitor, cleanStorage, clips, totp, devTools, passwords, phone
+#endif
     case listening    // voice wake detected — "À l'écoute…" with live transcript
     case voiceResult  // voice command executed — "✓ Musique lancée" for ~2 s
     case capture      // a screen capture just taken (⌃⌥X): paste, copy, annotate, ask Claude
@@ -127,6 +130,7 @@ enum ChatProvider: String, CaseIterable, Codable {
     case deepseek  = "deepseek"
     case qwen      = "qwen"
     case moonshot  = "moonshot"
+    case custom    = "custom"
     // Answered only through the user's own subscription (CLIRelay.swift, GitHub build)
     case cursor    = "cursor"
     case copilot   = "copilot"
@@ -141,6 +145,7 @@ enum ChatProvider: String, CaseIterable, Codable {
         case .deepseek:  "DeepSeek"
         case .qwen:      "Qwen"
         case .moonshot:  "Moonshot"
+        case .custom:    "Custom server"
         case .cursor:    "Cursor"
         case .copilot:   "GitHub Copilot"
         }
@@ -156,6 +161,7 @@ enum ChatProvider: String, CaseIterable, Codable {
         case .deepseek:  "#5B8FF9"
         case .qwen:      "#FF6A00"
         case .moonshot:  "#7C5CFC"
+        case .custom:    "#C0C4CC"
         case .cursor:    "#A1A1AA"
         case .copilot:   "#8B5CF6"
         }
@@ -171,6 +177,7 @@ enum ChatProvider: String, CaseIterable, Codable {
         case .deepseek:  "deepseek-chat"
         case .qwen:      "qwen-max"
         case .moonshot:  "moonshot-v1-32k"
+        case .custom:    ""
         case .cursor:    ""
         case .copilot:   ""
         }
@@ -186,6 +193,8 @@ enum ChatProvider: String, CaseIterable, Codable {
         case .deepseek:  "deepseek-api-key"
         case .qwen:      "qwen-api-key"
         case .moonshot:  "moonshot-api-key"
+        // Same entry name as the Windows build's custom server key
+        case .custom:    "openai-compatible-key"
         case .cursor:    ""
         case .copilot:   ""
         }
@@ -205,6 +214,7 @@ enum ChatProvider: String, CaseIterable, Codable {
         case .deepseek:  "ai_deepseek"
         case .qwen:      "ai_qwen"
         case .moonshot:  "ai_moonshot"
+        case .custom:    "ai_custom"
         case .cursor:    "ai_cursor"
         case .copilot:   "ai_copilot"
         }
@@ -220,6 +230,7 @@ enum ChatProvider: String, CaseIterable, Codable {
         case "ai_deepseek":  self = .deepseek
         case "ai_qwen":      self = .qwen
         case "ai_moonshot":  self = .moonshot
+        case "ai_custom":    self = .custom
         case "ai_cursor":    self = .cursor
         case "ai_copilot":   self = .copilot
         default:             return nil
@@ -251,7 +262,8 @@ enum IslandConst {
     static let roundedCorner: CGFloat = 14    // hidden/peek/compact
     static let expandedCorner: CGFloat = 22
 
-    static let viewLayouts: [IslandView: ViewLayout] = [
+    static let viewLayouts: [IslandView: ViewLayout] = {
+        var layouts: [IslandView: ViewLayout] = [
         // Home is the reference: height 150
         .overview:  ViewLayout(height: 160, botX: 68,  botY: nil, botDiameter: 58, agentMode: .pills),
         // All non-chat views match home height (150) — law
@@ -261,7 +273,7 @@ enum IslandConst {
         .error:     ViewLayout(height: 160, botX: 62,  botY: nil, botDiameter: 58, agentMode: .column),
         .finished:  ViewLayout(height: 160, botX: 62,  botY: nil, botDiameter: 58, agentMode: .column),
         .confused:  ViewLayout(height: 160, botX: 76,  botY: nil, botDiameter: 66, agentMode: .column),
-        .upload:    ViewLayout(height: 176, botX: 140, botY: 104, botDiameter: 62, agentMode: .column),
+        .upload:    ViewLayout(height: 320, botX: 0,   botY: nil, botDiameter: 0,  agentMode: .none),
         .uploading: ViewLayout(height: 176, botX: 46,  botY: 118, botDiameter: 20, agentMode: .none),
         .choose:    ViewLayout(height: 176, botX: 60,  botY: 101, botDiameter: 52, agentMode: .column),
         .mail:      ViewLayout(height: 240, botX: 56,  botY: nil, botDiameter: 46, agentMode: .column),
@@ -287,7 +299,20 @@ enum IslandConst {
         .whatsNew:     ViewLayout(height: 232, botX: 62,  botY: nil, botDiameter: 58, agentMode: .none),
         // A Mochi finished: Mochi on the left, what it wrote and Read
         .mochi:        ViewLayout(height: 160, botX: 62,  botY: nil, botDiameter: 58, agentMode: .none),
-    ]
+        // Main Menu: full-width feature launcher & header pin manager
+        .mainMenu:     ViewLayout(height: 320, botX: 0,   botY: nil, botDiameter: 0,  agentMode: .none),
+        ]
+        #if !APPSTORE
+        layouts[.systemMonitor] = ViewLayout(height: 320, botX: 0, botY: nil, botDiameter: 0, agentMode: .none)
+        layouts[.cleanStorage] = ViewLayout(height: 320, botX: 0, botY: nil, botDiameter: 0, agentMode: .none)
+        layouts[.clips] = ViewLayout(height: 320, botX: 0, botY: nil, botDiameter: 0, agentMode: .none)
+        layouts[.totp] = ViewLayout(height: 320, botX: 0, botY: nil, botDiameter: 0, agentMode: .none)
+        layouts[.devTools] = ViewLayout(height: 320, botX: 0, botY: nil, botDiameter: 0, agentMode: .none)
+        layouts[.passwords] = ViewLayout(height: 320, botX: 0, botY: nil, botDiameter: 0, agentMode: .none)
+        layouts[.phone] = ViewLayout(height: 320, botX: 0, botY: nil, botDiameter: 0, agentMode: .none)
+        #endif
+        return layouts
+    }()
 
     // Project colors — keyed by lowercase display name or slug
     static let projectColors: [String: String] = [

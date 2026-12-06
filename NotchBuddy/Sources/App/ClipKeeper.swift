@@ -2,19 +2,77 @@
 import AppKit
 import SwiftUI
 
-/// Memory → Copies: the texts you copy, to keep the ones worth keeping. The last copies stay in
-/// memory only (never on disk) and go when Coucou quits; a click on Keep saves one on the Mac, in
-/// Coucou's folder. What password managers mark as secret, and Coucou's own pastes (Flow), are left
-/// out (the nspasteboard.org convention). A kept text can be summed up or corrected by Claude, the
-/// same way Flow cleans up dictation (CLIRelay through your Claude Code, or the key in Settings).
+/// Memory → Copies: the texts you copy, to keep the ones worth keeping. Recent copies follow the
+/// configured Recent Save retention (Last item only, or 5m..24h window); a click on Keep saves one
+/// permanently on the Mac in Coucou's folder. What password managers mark as secret, and Coucou's
+/// own pastes (Flow), are left out (the nspasteboard.org convention). A kept text can be summed up
+/// or corrected by Claude, the same way Flow cleans up dictation (CLIRelay through your Claude Code,
+/// or the key in Settings).
 @MainActor
 final class ClipKeeper: ObservableObject {
     static let shared = ClipKeeper()
-    static let recentLimit = 30
+    nonisolated static let recentLimit = 200
     /// Longer than this, it's a file or a log, not something to keep here.
     static let maxLength = 50_000
 
-    struct Clip: Identifiable, Codable, Hashable {
+    enum RecentRetention: String, CaseIterable, Identifiable, Codable, Sendable {
+        case last
+        case minutes5
+        case minutes10
+        case minutes30
+        case hours1
+        case hours3
+        case hours6
+        case hours12
+        case hours24
+
+        var id: String { rawValue }
+
+        /// Nil means keep only the single latest copied item.
+        var duration: TimeInterval? {
+            switch self {
+            case .last:      nil
+            case .minutes5:  5 * 60
+            case .minutes10: 10 * 60
+            case .minutes30: 30 * 60
+            case .hours1:    1 * 60 * 60
+            case .hours3:    3 * 60 * 60
+            case .hours6:    6 * 60 * 60
+            case .hours12:   12 * 60 * 60
+            case .hours24:   24 * 60 * 60
+            }
+        }
+
+        var shortLabel: String {
+            switch self {
+            case .last:      "Last"
+            case .minutes5:  "5m"
+            case .minutes10: "10m"
+            case .minutes30: "30m"
+            case .hours1:    "1h"
+            case .hours3:    "3h"
+            case .hours6:    "6h"
+            case .hours12:   "12h"
+            case .hours24:   "24h"
+            }
+        }
+
+        var menuLabel: String {
+            switch self {
+            case .last:      "Last (only latest item)"
+            case .minutes5:  "5 minutes"
+            case .minutes10: "10 minutes"
+            case .minutes30: "30 minutes"
+            case .hours1:    "1 hour"
+            case .hours3:    "3 hours"
+            case .hours6:    "6 hours"
+            case .hours12:   "12 hours"
+            case .hours24:   "24 hours"
+            }
+        }
+    }
+
+    struct Clip: Identifiable, Codable, Hashable, Sendable {
         var id = UUID()
         var text: String
         var date: Date
@@ -36,8 +94,15 @@ final class ClipKeeper: ObservableObject {
             if watching { start() } else { stop() }
         }
     }
+    @Published var recentRetention: RecentRetention {
+        didSet {
+            UserDefaults.standard.set(recentRetention.rawValue, forKey: Self.recentRetentionKey)
+            pruneRecent()
+        }
+    }
 
     private static let watchKey = "clipsWatch"
+    private static let recentRetentionKey = "clipsRecentRetention"
     private var timer: Timer?
     private var lastCount = NSPasteboard.general.changeCount
 
@@ -53,8 +118,18 @@ final class ClipKeeper: ObservableObject {
         return base.appendingPathComponent("Coucou/Clips/kept.json")
     }
 
+    static var recentFile: URL {
+        file.deletingLastPathComponent().appendingPathComponent("recent.json")
+    }
+
     private init() {
         watching = UserDefaults.standard.object(forKey: Self.watchKey) as? Bool ?? true
+        if let raw = UserDefaults.standard.string(forKey: Self.recentRetentionKey),
+           let saved = RecentRetention(rawValue: raw) {
+            recentRetention = saved
+        } else {
+            recentRetention = .hours1
+        }
         load()
     }
 
@@ -78,6 +153,7 @@ final class ClipKeeper: ObservableObject {
     }
 
     private func poll() {
+        pruneRecentIfNeeded()
         let board = NSPasteboard.general
         guard board.changeCount != lastCount else { return }
         lastCount = board.changeCount
@@ -89,22 +165,206 @@ final class ClipKeeper: ObservableObject {
         guard !types.contains(where: skipped.contains), let raw = board.string(forType: .string) else { return nil }
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, text.count <= maxLength else { return nil }
-        return Clip(text: text, date: Date(), app: NSWorkspace.shared.frontmostApplication?.localizedName)
+        return Clip(text: text, date: Date(), app: resolveSourceApp(boardTypes: types))
+    }
+
+    private static let plainOnlyPasteboardTypes: Set<String> = [
+        "public.utf8-plain-text",
+        "NSStringPboardType",
+    ]
+
+    /// Resolves the true source of a macOS pasteboard change:
+    /// - When copying inside a `scrcpy` window, uses the phone's device name (e.g. "Pixel 6 Pro").
+    /// - When `scrcpy` pushes the phone's clipboard in the background while another Mac app
+    ///   (e.g. Google Chrome) happens to be frontmost, detects the plain-text-only write with
+    ///   idle Mac input and attributes it to the mirrored Android device instead of Chrome.
+    private static func resolveSourceApp(boardTypes: [String]) -> String? {
+        let front = NSWorkspace.shared.frontmostApplication
+        let frontName = front?.localizedName
+        let scrcpyDevice = activeScrcpyDeviceName()
+
+        if let frontName, frontName.lowercased() == "scrcpy" {
+            return scrcpyDevice ?? PhoneBridgeStore.shared.primaryDeviceName
+        }
+
+        if let scrcpyDevice,
+           !boardTypes.isEmpty,
+           Set(boardTypes).isSubset(of: plainOnlyPasteboardTypes) {
+            // Only require keyboard idle (no ⌘C/⌘X pressed on Mac) — user may still be clicking/scrolling
+            // in VS Code or Chrome while copying on the phone mirrored via scrcpy.
+            let keyIdle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
+            if keyIdle > 1.2 {
+                return scrcpyDevice
+            }
+        }
+
+        return frontName
+    }
+
+    /// Reads the window title of an active `scrcpy` session across all Spaces (even if minimized).
+    /// Scans every scrcpy window before falling back because SDL2 creates untitled helper windows first.
+    private static func activeScrcpyDeviceName() -> String? {
+        guard let list = CGWindowListCopyWindowInfo(
+            [.optionAll, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[String: Any]] else { return nil }
+        var foundScrcpyProcess = false
+        for win in list {
+            let owner = (win[kCGWindowOwnerName as String] as? String ?? "").lowercased()
+            if owner == "scrcpy" || owner.contains("scrcpy") {
+                foundScrcpyProcess = true
+                let title = (win[kCGWindowName as String] as? String ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !title.isEmpty { return title }
+            }
+        }
+        return foundScrcpyProcess ? PhoneBridgeStore.shared.primaryDeviceName : nil
     }
 
     private func add(_ clip: Clip) {
         recent.removeAll { $0.text == clip.text }
         recent.insert(clip, at: 0)
-        if recent.count > Self.recentLimit { recent.removeLast(recent.count - Self.recentLimit) }
+        recent = Self.filteredRecent(recent, retention: recentRetention, now: clip.date, limit: Self.recentLimit)
+        saveRecent()
+        AndroidLinkService.shared.sendClipboardSync(
+            id: clip.id.uuidString,
+            text: clip.text,
+            app: clip.app,
+            pinned: false,
+            ts: UInt64(max(0, clip.date.timeIntervalSince1970 * 1000))
+        )
+    }
+
+    /// Pushes existing kept + latest recent copies to the connected Android phone silently (oldest-first so newest lands on top).
+    func syncSnapshotToPhone() {
+        for clip in kept.prefix(25).reversed() {
+            AndroidLinkService.shared.sendClipboardSync(
+                id: clip.id.uuidString,
+                text: clip.text,
+                app: clip.app,
+                pinned: true,
+                ts: UInt64(max(0, clip.date.timeIntervalSince1970 * 1000)),
+                silent: true
+            )
+        }
+        for clip in recent.prefix(20).reversed() {
+            AndroidLinkService.shared.sendClipboardSync(
+                id: clip.id.uuidString,
+                text: clip.text,
+                app: clip.app,
+                pinned: false,
+                ts: UInt64(max(0, clip.date.timeIntervalSince1970 * 1000)),
+                silent: true
+            )
+        }
+    }
+
+    /// Receives a copy pushed from a paired Android device without echoing it back.
+    func receiveRemoteClip(text: String, sourceApp: String, pinned: Bool, date: Date) {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, cleaned.count <= Self.maxLength else { return }
+        let clip = Clip(text: cleaned, date: date, app: sourceApp)
+        if pinned {
+            kept.removeAll { $0.text == cleaned }
+            kept.insert(clip, at: 0)
+            save()
+        } else {
+            recent.removeAll { $0.text == cleaned }
+            recent.insert(clip, at: 0)
+            recent = Self.filteredRecent(recent, retention: recentRetention, now: Date(), limit: Self.recentLimit)
+            saveRecent()
+            // Put fresh phone copies straight onto the Mac clipboard (without looping back into poll())
+            // so ⌘V works immediately even when scrcpy is not running.
+            if abs(Date().timeIntervalSince(date)) < 15 {
+                let board = NSPasteboard.general
+                board.clearContents()
+                board.setString(cleaned, forType: .string)
+                lastCount = board.changeCount
+            }
+        }
+    }
+
+    /// Receives a pin/unpin toggle from a paired Android device without echoing it back.
+    func receiveRemotePin(text: String, pinned: Bool) {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        if pinned {
+            let existing = recent.first(where: { $0.text == cleaned })
+            recent.removeAll { $0.text == cleaned }
+            saveRecent()
+            if !kept.contains(where: { $0.text == cleaned }) {
+                kept.insert(existing ?? Clip(text: cleaned, date: Date(), app: "📱 Android"), at: 0)
+                save()
+            }
+        } else {
+            if let existing = kept.first(where: { $0.text == cleaned }) {
+                kept.removeAll { $0.text == cleaned }
+                save()
+                recent.removeAll { $0.text == cleaned }
+                recent.insert(existing, at: 0)
+                recent = Self.filteredRecent(recent, retention: recentRetention, now: Date(), limit: Self.recentLimit)
+                saveRecent()
+            }
+        }
+    }
+
+    /// Receives a deletion from a paired Android device without echoing it back.
+    func receiveRemoteRemove(text: String) {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        let removedKept = kept.contains(where: { $0.text == cleaned })
+        let removedRecent = recent.contains(where: { $0.text == cleaned })
+        kept.removeAll { $0.text == cleaned }
+        recent.removeAll { $0.text == cleaned }
+        if removedKept { save() }
+        if removedRecent { saveRecent() }
+    }
+
+    /// Applies the active Recent Save retention window and persists if anything expired.
+    func pruneRecent(now: Date = Date()) {
+        let filtered = Self.filteredRecent(recent, retention: recentRetention, now: now, limit: Self.recentLimit)
+        guard filtered != recent else { return }
+        recent = filtered
+        saveRecent()
+    }
+
+    private func pruneRecentIfNeeded(now: Date = Date()) {
+        guard !recent.isEmpty else { return }
+        if recentRetention == .last {
+            if recent.count > 1 { pruneRecent(now: now) }
+            return
+        }
+        guard let duration = recentRetention.duration,
+              let oldest = recent.last,
+              now.timeIntervalSince(oldest.date) > duration else { return }
+        pruneRecent(now: now)
+    }
+
+    nonisolated static func filteredRecent(
+        _ clips: [Clip],
+        retention: RecentRetention,
+        now: Date = Date(),
+        limit: Int = recentLimit
+    ) -> [Clip] {
+        guard !clips.isEmpty else { return [] }
+        let sorted = clips.sorted { $0.date > $1.date }
+        guard let duration = retention.duration else {
+            return Array(sorted.prefix(1))
+        }
+        let valid = sorted.filter { now.timeIntervalSince($0.date) <= duration }
+        return Array(valid.prefix(max(1, limit)))
     }
 
     // MARK: Keeping
 
     func keep(_ clip: Clip) {
+        let removedFromRecent = recent.contains(where: { $0.id == clip.id })
         recent.removeAll { $0.id == clip.id }
+        if removedFromRecent { saveRecent() }
         guard !kept.contains(where: { $0.text == clip.text }) else { return }
         kept.insert(clip, at: 0)
         save()
+        AndroidLinkService.shared.sendClipboardPin(id: clip.id.uuidString, text: clip.text, pinned: true)
     }
 
     /// What's on the clipboard now, kept even when the clipboard isn't watched. False when it holds no text.
@@ -118,9 +378,13 @@ final class ClipKeeper: ObservableObject {
     }
 
     func remove(_ clip: Clip) {
+        let removedKept = kept.contains(where: { $0.id == clip.id })
+        let removedRecent = recent.contains(where: { $0.id == clip.id })
         kept.removeAll { $0.id == clip.id }
         recent.removeAll { $0.id == clip.id }
-        save()
+        if removedKept { save() }
+        if removedRecent { saveRecent() }
+        AndroidLinkService.shared.sendClipboardRemove(id: clip.id.uuidString, text: clip.text)
     }
 
     /// Back on the clipboard; not counted as a new copy.
@@ -189,22 +453,36 @@ final class ClipKeeper: ObservableObject {
         }
     }
 
-    // MARK: Disk (kept ones only)
+    // MARK: Disk (kept + recent retention)
 
     private func load() {
-        guard let data = try? Data(contentsOf: Self.file) else { return }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        kept = (try? decoder.decode([Clip].self, from: data)) ?? []
+        if let data = try? Data(contentsOf: Self.file) {
+            kept = (try? decoder.decode([Clip].self, from: data)) ?? []
+        }
+        if let recentData = try? Data(contentsOf: Self.recentFile),
+           let decodedRecent = try? decoder.decode([Clip].self, from: recentData) {
+            recent = Self.filteredRecent(decodedRecent, retention: recentRetention, now: Date(), limit: Self.recentLimit)
+            if recent.count != decodedRecent.count { saveRecent() }
+        }
     }
 
     private func save() {
+        write(kept, to: Self.file)
+    }
+
+    private func saveRecent() {
+        write(recent, to: Self.recentFile)
+    }
+
+    private func write(_ clips: [Clip], to url: URL) {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted]
-        guard let data = try? encoder.encode(kept) else { return }
-        try? FileManager.default.createDirectory(at: Self.file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: Self.file, options: .atomic)
+        guard let data = try? encoder.encode(clips) else { return }
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: url, options: .atomic)
     }
 }
 
@@ -267,6 +545,15 @@ struct HubClipsPage: View {
                     Text(String(localized: "hub.clips.recent-note"))
                         .font(.system(size: 12))
                         .foregroundColor(HubTheme.muted)
+                    Spacer()
+                    Picker("Recent Save", selection: $keeper.recentRetention) {
+                        ForEach(ClipKeeper.RecentRetention.allCases) { option in
+                            Text(option.menuLabel).tag(option)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .controlSize(.small)
+                    .frame(width: 170)
                 }
                 .padding(.top, 8)
                 if keeper.recent.isEmpty {

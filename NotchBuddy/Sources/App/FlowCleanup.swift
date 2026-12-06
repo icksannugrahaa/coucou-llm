@@ -16,9 +16,7 @@ enum FlowCleanup {
     /// as on Windows and Linux).
     static let toolStart: TimeInterval = 6
 
-    static var hasKey: Bool {
-        !(KeychainStore.shared.get("anthropic-api-key") ?? "").isEmpty
-    }
+    static var hasKey: Bool { AnthropicConnection.isConfigured }
 
     /// The tool that answers Flow on the user's Claude plan: Claude's switch is on in
     /// Settings → Chat and Claude Code is installed.
@@ -92,9 +90,9 @@ enum FlowCleanup {
             }
             left = min(wait, budget - Date().timeIntervalSince(started))
         }
-        guard left >= 1, let key = KeychainStore.shared.get("anthropic-api-key"), !key.isEmpty else { return outcome }
+        guard left >= 1, let connection = AnthropicConnection.current() else { return outcome }
         do {
-            let out = unwrap(try await askWithKey(key, system: system, user: user, timeout: left))
+            let out = unwrap(try await askWithConnection(connection, system: system, user: user, timeout: left))
             if accept(out) {
                 outcome.text = out
                 outcome.keyStoodIn = outcome.signedOut != nil
@@ -105,16 +103,14 @@ enum FlowCleanup {
         return outcome
     }
 
-    /// Anthropic's Messages API, with the key from Settings → Chat.
-    private static func askWithKey(_ key: String, system: String, user: String, timeout: TimeInterval) async throws -> String {
-        var request = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
+    /// Anthropic's Messages API, using the configured AnthropicConnection (supports custom endpoint).
+    private static func askWithConnection(_ connection: AnthropicConnection, system: String, user: String, timeout: TimeInterval) async throws -> String {
+        guard var request = connection.request("/v1/messages", timeout: timeout) else {
+            throw CLIFailure.failed("Invalid Anthropic endpoint URL")
+        }
         request.httpMethod = "POST"
-        request.timeoutInterval = timeout
-        request.setValue(key, forHTTPHeaderField: "x-api-key")
-        request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-        request.setValue("application/json", forHTTPHeaderField: "content-type")
         let body: [String: Any] = [
-            "model": model,
+            "model": connection.model(model),
             "max_tokens": 2048,
             "temperature": 0,
             "system": system,

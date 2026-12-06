@@ -32,6 +32,41 @@ final class MachineVitals: ObservableObject {
         }
     }
 
+    #if !APPSTORE
+    @Published private(set) var systemSnapshot: SystemMonitorSnapshot?
+    private var monitorVisible = false
+    private var wasMonitorActive = false
+    private var visibilityGeneration: UInt64 = 0
+    private var detailInFlight = false
+    private let monitorSampler = SystemMonitorSampler()
+
+    private var monitorActive: Bool {
+        let state = AppState.shared
+        let compact = state.mode == .compact && !state.islandPlacement.isCorner
+            && state.activeIntegrations.contains(PillCatalog.systemMonitorPillId)
+        return compact || (state.focusId == PillCatalog.systemMonitorPillId && state.mode != .hidden
+            && (state.view == .overview || state.view == .systemMonitor))
+    }
+
+    private var monitorDetailsVisible: Bool {
+        monitorVisible && monitorActive && AppState.shared.mode == .expanded
+            && AppState.shared.view == .systemMonitor
+    }
+
+    func setMonitorVisible(_ visible: Bool) {
+        guard monitorVisible != visible else { return }
+        monitorVisible = visible
+        visibilityGeneration &+= 1
+        if visible || !monitorActive { systemSnapshot = nil }
+        lastTicks = nil
+        cpu = 0
+        busySamples = 0
+        let wasRunning = timer != nil
+        refreshRunning()
+        if visible && wasRunning { sample() }
+    }
+    #endif
+
     private var timer: Timer?
     private var subscriptions: Set<AnyCancellable> = []
     private var memoryPressure: DispatchSourceMemoryPressure?
@@ -57,6 +92,20 @@ final class MachineVitals: ObservableObject {
         state.$mochiOnDesktop.removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self] _ in
             Task { @MainActor in self?.refreshRunning() }
         }.store(in: &subscriptions)
+        state.$focusId.removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self] _ in
+            Task { @MainActor in self?.refreshRunning() }
+        }.store(in: &subscriptions)
+        #if !APPSTORE
+        state.$activeIntegrations.removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self] _ in
+            Task { @MainActor in self?.refreshRunning() }
+        }.store(in: &subscriptions)
+        state.$islandPlacement.removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self] _ in
+            Task { @MainActor in self?.refreshRunning() }
+        }.store(in: &subscriptions)
+        state.$view.removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self] _ in
+            Task { @MainActor in self?.refreshRunning() }
+        }.store(in: &subscriptions)
+        #endif
         NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in Task { @MainActor in self?.sample() } }
@@ -69,11 +118,30 @@ final class MachineVitals: ObservableObject {
     }
 
     private func refreshRunning() {
-        let run = enabled && onScreen
+        let moodDemand = enabled && onScreen
+        #if !APPSTORE
+        let activated = monitorActive && !wasMonitorActive
+        if monitorActive != wasMonitorActive {
+            wasMonitorActive = monitorActive
+            visibilityGeneration &+= 1
+            systemSnapshot = nil
+        }
+        let run = SystemMonitorMath.shouldRun(moodEnabled: enabled, onScreen: onScreen, monitorVisible: monitorActive)
+        if activated && timer != nil { sample() }
+        #else
+        let run = moodDemand
+        #endif
+        if moodDemand { watchMemory() }
+        else {
+            memoryPressure?.cancel()
+            memoryPressure = nil
+        }
+        if !enabled { mood = .calm; summary = nil }
         if run, timer == nil {
             lastTicks = nil
+            cpu = 0
+            busySamples = 0
             lastProcessTimes = [:]
-            watchMemory()
             sample()
             let t = Timer(timeInterval: 3, repeats: true) { [weak self] _ in
                 Task { @MainActor in self?.sample() }
@@ -86,7 +154,11 @@ final class MachineVitals: ObservableObject {
             timer = nil
             memoryPressure?.cancel()
             memoryPressure = nil
-            if !enabled { mood = .calm; summary = nil }
+            lastTicks = nil
+            #if !APPSTORE
+            visibilityGeneration &+= 1
+            systemSnapshot = nil
+            #endif
         }
     }
 
@@ -104,25 +176,83 @@ final class MachineVitals: ObservableObject {
     // MARK: - Reading the Mac
 
     private func sample() {
-        guard enabled else { return }
+        let moodDemand = enabled && onScreen
+        #if !APPSTORE
+        let monitorDemand = monitorActive
+        guard SystemMonitorMath.shouldRun(moodEnabled: enabled, onScreen: onScreen, monitorVisible: monitorDemand) else { return }
+        #else
+        guard moodDemand else { return }
+        #endif
+        var cpuPercent: Double?
         if let ticks = Self.cpuTicks() {
-            if let last = lastTicks, ticks.total > last.total {
-                cpu = Double(ticks.busy - last.busy) / Double(ticks.total - last.total)
+            if let last = lastTicks, ticks.total > last.total, ticks.busy >= last.busy {
+                cpuPercent = min(100, Double(ticks.busy - last.busy) / Double(ticks.total - last.total) * 100)
             }
             lastTicks = ticks
-        }
+        } else { lastTicks = nil }
+        cpu = (cpuPercent ?? 0) / 100
         // Two readings in a row above 80 %: a short spike does not make him sweat.
-        busySamples = cpu >= 0.8 ? busySamples + 1 : 0
+        busySamples = moodDemand && cpu >= 0.8 ? busySamples + 1 : 0
         let wasLow = (battery?.onPower == false) && (battery?.percent ?? 100) < 20
+        #if !APPSTORE
+        if moodDemand || monitorDemand { battery = Self.readBattery() }
+        #else
         battery = Self.readBattery()
+        #endif
         let isLow = (battery?.onPower == false) && (battery?.percent ?? 100) < 20
-        if wasLow && !isLow && battery?.onPower == true {
+        if moodDemand && wasLow && !isLow && battery?.onPower == true {
             // Plugged in while tired: he wakes up.
             NotificationCenter.default.post(name: .triggerEmote, object: BotEmote.happy)
             SoundEngine.shared.play("pop")
         }
+        #if !APPSTORE
+        let detailsVisible = monitorDetailsVisible
+        let processDemand = SystemMonitorMath.shouldScan(monitorVisible: detailsVisible, moodDemand: moodDemand,
+                                                         busy: busySamples >= 2)
+        if monitorDemand || processDemand {
+            sampleDetails(cpuPercent: cpuPercent, battery: battery.map {
+                SystemMonitorBattery(percent: $0.percent, onPower: $0.onPower)
+            }, includeDetails: monitorDemand || detailsVisible, includeProcesses: processDemand)
+        } else {
+            topProcesses = []
+        }
+        #endif
+        guard moodDemand else { return }
+        #if APPSTORE
         if busySamples >= 2 { topProcesses = topProcessNames() } else { lastProcessTimes = [:]; topProcesses = [] }
+        #endif
+        updateMood()
+    }
 
+    #if !APPSTORE
+    private func sampleDetails(cpuPercent: Double?, battery: SystemMonitorBattery?,
+                               includeDetails: Bool, includeProcesses: Bool) {
+        guard !detailInFlight else { return }
+        detailInFlight = true
+        let generation = visibilityGeneration
+        Task { [weak self, monitorSampler] in
+            let snapshot = await monitorSampler.sample(cpuPercent: cpuPercent, generation: generation, battery: battery,
+                                                       includeDetails: includeDetails, includeProcesses: includeProcesses)
+            guard let self else { return }
+            self.detailInFlight = false
+            guard generation == self.visibilityGeneration,
+                  self.monitorActive || (self.enabled && self.onScreen && self.busySamples >= 2) else { return }
+            if self.monitorActive { self.systemSnapshot = snapshot }
+            if self.enabled && self.onScreen && self.busySamples >= 2 {
+                var names: [String] = []
+                for process in snapshot.processes where process.pid != getpid() && (process.cpuPercent ?? 0) > 0 {
+                    let name = Self.displayName(pid: process.pid)
+                    if !name.isEmpty, !names.contains(name) { names.append(name) }
+                    if names.count == 2 { break }
+                }
+                self.topProcesses = names
+                self.updateMood()
+            }
+        }
+    }
+    #endif
+
+    private func updateMood() {
         var next = MochiMood()
         next.busy = busySamples >= 2 ? CGFloat(min(1, (cpu - 0.6) / 0.3)) : 0
         switch ProcessInfo.processInfo.thermalState {
@@ -183,17 +313,24 @@ final class MachineVitals: ObservableObject {
 
     /// All the processor time since boot: (busy, total) ticks over every core.
     private static func cpuTicks() -> (busy: UInt64, total: UInt64)? {
+        #if !APPSTORE
+        guard let ticks = SystemMonitorReaders.cpuTicks() else { return nil }
+        return (ticks.busy, ticks.total)
+        #else
+        let host = mach_host_self()
+        defer { mach_port_deallocate(mach_task_self_, host) }
         var info = host_cpu_load_info()
         var count = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info_data_t>.stride / MemoryLayout<integer_t>.stride)
         let result = withUnsafeMutablePointer(to: &info) {
             $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, $0, &count)
+                host_statistics(host, HOST_CPU_LOAD_INFO, $0, &count)
             }
         }
         guard result == KERN_SUCCESS else { return nil }
         let user = UInt64(info.cpu_ticks.0), system = UInt64(info.cpu_ticks.1)
         let idle = UInt64(info.cpu_ticks.2), nice = UInt64(info.cpu_ticks.3)
         return (user + system + nice, user + system + idle + nice)
+        #endif
     }
 
     /// The internal battery: its charge and whether the Mac is plugged in. Nil on a desktop Mac.
@@ -256,7 +393,7 @@ final class MachineVitals: ObservableObject {
         } else {
             var buffer = [CChar](repeating: 0, count: 256)
             proc_name(pid, &buffer, 256)
-            name = String(cString: buffer)
+            name = String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
         }
         if let range = name.range(of: " Helper") { name = String(name[..<range.lowerBound]) }
         return name

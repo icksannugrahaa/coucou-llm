@@ -15,7 +15,7 @@ struct IslandViewContent: View {
         case .error:     ErrorView(state: state)
         case .finished:  FinishedView(state: state)
         case .confused:  ConfusedView()
-        case .upload:    UploadView(state: state)
+        case .upload:    FileShelfUploadView(state: state)
         case .uploading: UploadingView(state: state)
         case .choose:    ChooseView(state: state)
         case .mail:      MailView(state: state)
@@ -27,6 +27,16 @@ struct IslandViewContent: View {
         case .greeting:  EmptyView()  // GreetingCanvasView overlaid in IslandRootView
         case .wardrobe:  WardrobeView(state: state)
         case .recap:     WeeklyRecapCardView(state: state)
+        case .mainMenu:  MainMenuIslandView(state: state)
+    #if !APPSTORE
+        case .systemMonitor: SystemMonitorIslandView(state: state)
+        case .cleanStorage: CleanStorageIslandView(state: state)
+        case .clips: ClipsIslandView(state: state)
+        case .totp: TOTPIslandView(state: state)
+        case .devTools: DevToolsIslandView(state: state)
+        case .passwords: PasswordsIslandView(state: state)
+        case .phone: PhoneIslandView(state: state)
+    #endif
         case .listening:
             #if !APPSTORE
             VoiceListeningView(isActive: state.view == .listening)
@@ -1705,13 +1715,7 @@ struct ModelPickerView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             // Provider chips — wrap; hide local providers when not connected and not already active
-            let visibleProviders = ChatProvider.allCases.filter { p in
-                if p == .ollama   { return !AppState.shared.ollamaServerURL.isEmpty   || state.chatProvider == .ollama }
-                if p == .lmstudio { return !AppState.shared.lmstudioServerURL.isEmpty || state.chatProvider == .lmstudio }
-                // Cursor and Copilot answer only through the subscription switched on in Settings.
-                if p.subscriptionOnly { return state.usesSubscription(p) || state.chatProvider == p }
-                return true
-            }
+            let visibleProviders = state.availableChatProviders
             ChipFlowLayout(spacing: 6) {
                 ForEach(visibleProviders, id: \.self) { provider in
                     Button {
@@ -1794,7 +1798,7 @@ struct ModelPickerView: View {
                             // The tool's own default model: nothing to pick.
                             guard !model.id.isEmpty else { isPresented = false; return }
                             switch state.chatProvider {
-                            case .anthropic: state.claudeModel = model.id
+                            case .anthropic: state.pickClaudeModel(model.id)
                             case .google:    state.googleChatModel = model.id
                             case .openai:    state.openAIChatModel = model.id
                             case .ollama:    state.ollamaChatModel = model.id
@@ -1802,6 +1806,7 @@ struct ModelPickerView: View {
                             case .deepseek:  state.deepseekChatModel = model.id
                             case .qwen:      state.qwenChatModel = model.id
                             case .moonshot:  state.moonshotChatModel = model.id
+                            case .custom:    state.customChatModel = model.id
                             case .cursor, .copilot: break
                             }
                             isPresented = false
@@ -2106,7 +2111,7 @@ struct IntegrationCardView: View {
             return true  // a local countdown: nothing to connect
         case "integration_portfolio":
             return PortfolioSettings.hasAnyAccount
-        case "ai_anthropic":  return KeychainStore.shared.get("anthropic-api-key") != nil || AppState.shared.subscriptionReady(.anthropic)
+        case "ai_anthropic":  return AnthropicConnection.isConfigured || AppState.shared.subscriptionReady(.anthropic)
         case "ai_google":     return KeychainStore.shared.get("google-api-key")    != nil || AppState.shared.subscriptionReady(.google)
         case "ai_openai":     return KeychainStore.shared.get("openai-api-key")    != nil || AppState.shared.subscriptionReady(.openai)
         case "ai_ollama":     return !AppState.shared.ollamaServerURL.isEmpty
@@ -2383,6 +2388,8 @@ struct IntegrationCardView: View {
             SpotifyCardView()
                 .transition(.opacity)
             #endif
+        } else if task.id == PillCatalog.systemMonitorPillId {
+            SystemMonitorPillSummaryView()
         } else if agentSessionActive {
             // Active session view — reuse overview layout
             VStack(alignment: .leading, spacing: 0) {
@@ -4447,8 +4454,11 @@ struct AgentPill: View {
                                          : Color(hex: "#6B7079"))
                         .lineLimit(1)
                         .truncationMode(.tail)
-                        .padding(.horizontal, 34)
+                        .minimumScaleFactor(task.id == PillCatalog.systemMonitorPillId ? 0.8 : 1)
+                        .padding(.horizontal, task.id == PillCatalog.systemMonitorPillId ? 0 : 34)
                         .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.leading, task.id == PillCatalog.systemMonitorPillId ? 32 : 0)
+                        .padding(.trailing, task.id == PillCatalog.systemMonitorPillId ? 8 : 0)
                 }
                 .frame(maxWidth: .infinity)
                 .frame(height: 28)
@@ -5340,9 +5350,7 @@ struct SettingsIslandView: View {
         #endif
     }
 
-    private var apiConnected: Bool {
-        KeychainStore.shared.get("anthropic-api-key") != nil
-    }
+    private var apiConnected: Bool { AnthropicConnection.isConfigured }
 
     var body: some View {
         ZStack(alignment: .leading) {

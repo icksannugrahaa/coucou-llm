@@ -9,6 +9,19 @@ package com.coucou.android.core
 class PendingLaunch(private val clock: () -> Long = System::currentTimeMillis) {
     data class Request(val fingerprint: String, val allow: Boolean)
 
+    /** Sync Hub actions triggered only by our own notifications via the non-exported LaunchActivity. */
+    enum class SyncAction(val key: String) {
+        OPEN_HUB("hub"),
+        PUSH_CLIP("push_clip"),
+        PICK_FILE("pick_file"),
+        START_SCREEN("start_screen"),
+        ;
+
+        companion object {
+            fun parse(key: String?): SyncAction? = values().firstOrNull { it.key == key }
+        }
+    }
+
     private var fingerprint: String? = null
     private var allow = false
     private var at = 0L
@@ -18,6 +31,9 @@ class PendingLaunch(private val clock: () -> Long = System::currentTimeMillis) {
 
     private var screen: LaunchScreen? = null
     private var screenAt = 0L
+
+    private var syncAction: SyncAction? = null
+    private var syncActionAt = 0L
 
     @Synchronized
     fun request(fp: String?, allow: Boolean) {
@@ -75,6 +91,22 @@ class PendingLaunch(private val clock: () -> Long = System::currentTimeMillis) {
         val fresh = clock() - screenAt <= TTL_MS
         screen = null
         return if (fresh) s else null
+    }
+
+    /** "Open Sync Hub (and optionally run a quick action)", handed inside the process from LaunchActivity. */
+    @Synchronized
+    fun requestSyncAction(which: SyncAction?) {
+        syncAction = which
+        syncActionAt = clock()
+    }
+
+    /** The Sync Hub action to run, once, if the tap is fresh; null otherwise. */
+    @Synchronized
+    fun takeSyncAction(): SyncAction? {
+        val a = syncAction ?: return null
+        val fresh = clock() - syncActionAt <= TTL_MS
+        syncAction = null
+        return if (fresh) a else null
     }
 
     companion object {

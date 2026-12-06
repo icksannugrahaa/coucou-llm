@@ -10,6 +10,15 @@ final class AppState: ObservableObject {
     // Island state
     @Published var mode: IslandMode = .hidden
     @Published var view: IslandView = .overview
+    @Published var islandEnlarged = false {
+        didSet { NotificationCenter.default.post(name: .islandResize, object: nil) }
+    }
+
+    let headerMenu = HeaderMenuStore()
+
+    #if !APPSTORE
+    let cleanStorage = CleanStorageModel()
+    #endif
 
     // Tasks
     @Published var tasks: [AgentTask] = []
@@ -172,6 +181,14 @@ final class AppState: ObservableObject {
     @Published var lmstudioServerURL: String = "" {
         didSet { UserDefaults.standard.set(lmstudioServerURL, forKey: "lmstudioServerURL") }
     }
+    // Custom OpenAI-compatible endpoint: base URL (e.g. https://openrouter.ai/api/v1) + model.
+    // The optional API key lives in the Keychain under `ChatProvider.custom.keychainKey`.
+    @Published var customServerURL: String = "" {
+        didSet { UserDefaults.standard.set(customServerURL, forKey: "customServerURL") }
+    }
+    @Published var customChatModel: String = ChatProvider.custom.defaultModel {
+        didSet { UserDefaults.standard.set(customChatModel, forKey: "customChatModel") }
+    }
 
     // The always-on workspace pill (default: VS Code). Persisted.
     @Published var mainPillId: String = PillCatalog.defaultMainPillId {
@@ -238,6 +255,55 @@ final class AppState: ObservableObject {
             }
             return
         }
+        // Custom OpenAI-compatible endpoint: base URL required, key optional
+        if provider == .custom {
+            let baseURL = ClaudeService.normaliseCompatibleURL(customServerURL)
+            guard !baseURL.isEmpty else {
+                providerModelFetchError[provider] = "Connect an OpenAI-compatible endpoint in Settings → Chat first."
+                return
+            }
+            loadingProviderModels.insert(provider)
+            providerModelFetchError.removeValue(forKey: provider)
+            Task {
+                let result = await ClaudeService.fetchCompatibleModels(
+                    baseURL: baseURL, apiKey: KeychainStore.shared.get(provider.keychainKey))
+                loadingProviderModels.remove(provider)
+                switch result {
+                case .success(let models) where models.isEmpty:
+                    providerModelFetchError[provider] = "This endpoint returned no models."
+                case .success(let models):
+                    fetchedProviderModels[provider] = models
+                    if !models.contains(where: { $0.id == customChatModel }) {
+                        customChatModel = models.first!.id
+                    }
+                case .failure(let error):
+                    providerModelFetchError[provider] = error.message
+                }
+            }
+            return
+        }
+        // Claude: an API key or Claude Code's settings
+        if provider == .anthropic {
+            guard let connection = AnthropicConnection.current() else {
+                providerModelFetchError[provider] = "Claude isn't set up — add a key or use Claude Code's settings."
+                return
+            }
+            loadingProviderModels.insert(provider)
+            providerModelFetchError.removeValue(forKey: provider)
+            Task {
+                let models = await ClaudeService.fetchModels(connection: connection)
+                loadingProviderModels.remove(provider)
+                if models.isEmpty {
+                    providerModelFetchError[provider] = "Failed to load models. Check your key or Claude Code's settings."
+                } else {
+                    fetchedProviderModels[provider] = models
+                    if !models.contains(where: { $0.id == claudeModel }) {
+                        claudeModel = models.first(where: { $0.id.contains("sonnet") })?.id ?? models.first!.id
+                    }
+                }
+            }
+            return
+        }
         // Remote providers: require API key
         guard let apiKey = KeychainStore.shared.get(provider.keychainKey), !apiKey.isEmpty else {
             providerModelFetchError[provider] = "No API key — add it in Settings."
@@ -248,13 +314,13 @@ final class AppState: ObservableObject {
         Task {
             let models: [(id: String, label: String)]
             switch provider {
-            case .anthropic: models = await ClaudeService.fetchModels(apiKey: apiKey)
+            case .anthropic: models = []  // handled above
             case .google:    models = await ClaudeService.fetchGoogleModels(apiKey: apiKey)
             case .openai:    models = await ClaudeService.fetchOpenAIModels(apiKey: apiKey)
             case .deepseek:  models = await ClaudeService.fetchOpenAICompatibleModels(baseURL: "https://api.deepseek.com/v1", apiKey: apiKey)
             case .qwen:      models = await ClaudeService.fetchOpenAICompatibleModels(baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1", apiKey: apiKey)
             case .moonshot:  models = await ClaudeService.fetchOpenAICompatibleModels(baseURL: "https://api.moonshot.cn/v1", apiKey: apiKey)
-            case .ollama, .lmstudio: models = []  // handled above
+            case .ollama, .lmstudio, .custom: models = []  // handled above
             case .cursor, .copilot:  models = []  // subscription only, handled above
             }
             loadingProviderModels.remove(provider)
@@ -287,7 +353,7 @@ final class AppState: ObservableObject {
                     if !models.contains(where: { $0.id == moonshotChatModel }) {
                         moonshotChatModel = models.first!.id
                     }
-                case .ollama, .lmstudio, .cursor, .copilot: break
+                case .ollama, .lmstudio, .custom, .cursor, .copilot: break
                 }
             }
         }
@@ -299,9 +365,38 @@ final class AppState: ObservableObject {
     ]
 
     /// The model currently active for chat (provider-aware).
-    var activeChatModel: String {
-        switch chatProvider {
-        case .anthropic: return claudeModel
+    var activeChatModel: String { chatModel(for: chatProvider) }
+
+    /// Providers that can be picked as the main AI (chat): every cloud provider, and a
+    /// server one (Ollama, LM Studio, custom endpoint) once it is connected.
+    var availableChatProviders: [ChatProvider] {
+        ChatProvider.allCases.filter { p in
+            if p.subscriptionOnly { return usesSubscription(p) || chatProvider == p }
+            switch p {
+            case .ollama:   return !ollamaServerURL.isEmpty   || chatProvider == .ollama
+            case .lmstudio: return !lmstudioServerURL.isEmpty || chatProvider == .lmstudio
+            case .custom:   return !customServerURL.isEmpty   || chatProvider == .custom
+            default:        return true
+            }
+        }
+    }
+
+    /// A model picked for Claude: the custom endpoint's model when that is the connection,
+    /// else the API key's model.
+    func pickClaudeModel(_ model: String) {
+        if !usesSubscription(.anthropic), AnthropicSource.current == .customEndpoint {
+            AnthropicCustomEndpoint.model = model
+            objectWillChange.send()
+        } else {
+            claudeModel = model
+        }
+    }
+
+    func chatModel(for provider: ChatProvider) -> String {
+        switch provider {
+        // A custom endpoint with its own model sends that one, whatever claudeModel says.
+        case .anthropic:
+            return usesSubscription(.anthropic) ? claudeModel : (AnthropicConnection.current()?.modelOverride ?? claudeModel)
         case .google:    return googleChatModel
         case .openai:    return openAIChatModel
         case .ollama:    return ollamaChatModel
@@ -309,6 +404,7 @@ final class AppState: ObservableObject {
         case .deepseek:  return deepseekChatModel
         case .qwen:      return qwenChatModel
         case .moonshot:  return moonshotChatModel
+        case .custom:    return customChatModel
         case .cursor, .copilot: return ""
         }
     }
@@ -608,6 +704,8 @@ final class AppState: ObservableObject {
         if let v = ud.string(forKey: "moonshotChatModel"), !v.isEmpty { moonshotChatModel = v }
         if let v = ud.string(forKey: "ollamaServerURL"), !v.isEmpty { ollamaServerURL = v }
         if let v = ud.string(forKey: "lmstudioServerURL"), !v.isEmpty { lmstudioServerURL = v }
+        if let v = ud.string(forKey: "customServerURL"), !v.isEmpty { customServerURL = v }
+        if let v = ud.string(forKey: "customChatModel"), !v.isEmpty { customChatModel = v }
         // Migrate old 60s default → 15s
         if let v = ud.object(forKey: "openOnHover") as? Bool { openOnHover = v }
         if let v = ud.object(forKey: "clickOpensWindow") as? Bool { clickOpensWindow = v }
@@ -710,6 +808,11 @@ final class AppState: ObservableObject {
     func setFocus(_ id: String) {
         guard let idx = tasks.firstIndex(where: { $0.id == id }) else { return }
         focusId = id
+#if !APPSTORE
+        if view == .systemMonitor {
+            view = .overview
+        }
+#endif
         tasks[idx].pillBadge = nil  // clear badge when user brings task to focus
     }
 

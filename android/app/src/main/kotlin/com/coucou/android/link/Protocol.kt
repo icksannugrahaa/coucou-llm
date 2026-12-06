@@ -18,7 +18,18 @@ object Protocol {
     /** One message never exceeds this; a longer line is a protocol error. */
     const val MAX_LINE_BYTES = 64 * 1024
     /** Optional features this app understands; the desktop offers back the ones it has switched on. */
-    val CAPABILITIES = listOf("chat", "details", "answers", "prefs", "diffs", "usage", "recap", "services", "relay", "launch")
+    val CAPABILITIES = listOf(
+        "chat", "details", "answers", "prefs", "diffs", "usage", "recap", "services", "relay", "launch",
+        "clipboard", "files", "notifications", "screen",
+    )
+    const val CAP_CLIPBOARD = "clipboard"
+    const val CAP_FILES = "files"
+    const val CAP_NOTIFICATIONS = "notifications"
+    const val CAP_SCREEN = "screen"
+    const val MAX_CLIP_CHARS = 24_000
+    const val FILE_CHUNK_RAW_BYTES = 32 * 1024
+    const val MAX_TRANSFER_BYTES = 25 * 1024 * 1024
+    const val MAX_SCREEN_FRAME_BASE64 = 56 * 1024
     const val CAP_CHAT = "chat"
     /** Steps, last line, project folder name and colour of each session. */
     const val CAP_DETAILS = "details"
@@ -179,6 +190,25 @@ sealed interface ServerMsg {
     data class ChatDone(val id: String, val text: String?) : ServerMsg
     /** [reason] is a fixed code (off, busy, rate, auth...); [message] a fixed sentence written by the computer. */
     data class ChatError(val id: String, val reason: String, val message: String) : ServerMsg
+    // Cross-device Copies (cap `clipboard`)
+    data class ClipSync(val id: String, val text: String, val app: String?, val pinned: Boolean, val ts: Long, val silent: Boolean = false) : ServerMsg
+    data class ClipPin(val id: String, val text: String, val pinned: Boolean) : ServerMsg
+    data class ClipRemove(val id: String, val text: String) : ServerMsg
+    // Cross-device Files & Shelf (cap `files`)
+    data class FileStart(val id: String, val name: String, val size: Int, val mime: String, val sha256: String, val chunks: Int) : ServerMsg
+    data class FileChunk(val id: String, val seq: Int, val data: String) : ServerMsg
+    data class FileEnd(val id: String) : ServerMsg
+    data class FileAck(val id: String, val ok: Boolean, val error: String?) : ServerMsg
+    // Cross-device Notifications (cap `notifications`)
+    data class PhoneNotifDismiss(val id: String) : ServerMsg
+    data class PhoneNotifReply(val id: String, val text: String) : ServerMsg
+    data class MacNotif(val id: String, val app: String, val title: String, val text: String, val ts: Long) : ServerMsg
+    // Phone Screen Monitor & Control (cap `screen`)
+    data class ScreenControl(val action: String, val maxWidth: Int, val quality: Int, val fps: Int) : ServerMsg
+    data class ScreenInput(
+        val kind: String, val x: Double, val y: Double, val x2: Double, val y2: Double,
+        val durationMs: Int, val text: String?, val key: String?,
+    ) : ServerMsg
     data class Error(val code: String, val message: String) : ServerMsg
 }
 
@@ -199,6 +229,21 @@ sealed interface ClientMsg {
     data object ChatReset : ClientMsg
     /** Start a Claude Code session in [project] (an id of the computer's list, never a path) with [prompt]. */
     data class Launch(val id: String, val project: String, val prompt: String) : ClientMsg
+    // Cross-device Copies (cap `clipboard`)
+    data class ClipSync(val id: String, val text: String, val app: String?, val pinned: Boolean, val ts: Long) : ClientMsg
+    data class ClipPin(val id: String, val text: String, val pinned: Boolean) : ClientMsg
+    data class ClipRemove(val id: String, val text: String) : ClientMsg
+    // Cross-device Files & Shelf (cap `files`)
+    data class FileStart(val id: String, val name: String, val size: Int, val mime: String, val sha256: String, val chunks: Int) : ClientMsg
+    data class FileChunk(val id: String, val seq: Int, val data: String) : ClientMsg
+    data class FileEnd(val id: String) : ClientMsg
+    data class FileAck(val id: String, val ok: Boolean, val error: String?) : ClientMsg
+    // Cross-device Notifications (cap `notifications`)
+    data class PhoneNotif(val id: String, val pkg: String, val app: String, val title: String, val text: String, val ts: Long, val canReply: Boolean) : ClientMsg
+    data class PhoneNotifRemoved(val id: String) : ClientMsg
+    // Phone Screen Monitor & Control (cap `screen`)
+    data class ScreenState(val active: Boolean, val width: Int, val height: Int, val controlReady: Boolean, val error: String?) : ClientMsg
+    data class ScreenFrame(val seq: Int, val width: Int, val height: Int, val data: String) : ClientMsg
 }
 
 object Wire {
@@ -222,6 +267,29 @@ object Wire {
             is ClientMsg.ChatCancel -> o.put("type", "chatCancel").put("id", m.id)
             ClientMsg.ChatReset -> o.put("type", "chatReset")
             is ClientMsg.Launch -> o.put("type", "launch").put("id", m.id).put("project", m.project).put("prompt", m.prompt)
+            is ClientMsg.ClipSync -> {
+                o.put("type", "clipSync").put("id", m.id).put("text", m.text).put("pinned", m.pinned).put("ts", m.ts)
+                if (!m.app.isNullOrBlank()) o.put("app", m.app)
+            }
+            is ClientMsg.ClipPin -> o.put("type", "clipPin").put("id", m.id).put("text", m.text).put("pinned", m.pinned)
+            is ClientMsg.ClipRemove -> o.put("type", "clipRemove").put("id", m.id).put("text", m.text)
+            is ClientMsg.FileStart -> o.put("type", "fileStart").put("id", m.id).put("name", m.name)
+                .put("size", m.size).put("mime", m.mime).put("sha256", m.sha256).put("chunks", m.chunks)
+            is ClientMsg.FileChunk -> o.put("type", "fileChunk").put("id", m.id).put("seq", m.seq).put("data", m.data)
+            is ClientMsg.FileEnd -> o.put("type", "fileEnd").put("id", m.id)
+            is ClientMsg.FileAck -> {
+                o.put("type", "fileAck").put("id", m.id).put("ok", m.ok)
+                if (!m.error.isNullOrBlank()) o.put("error", m.error)
+            }
+            is ClientMsg.PhoneNotif -> o.put("type", "phoneNotif").put("id", m.id).put("pkg", m.pkg).put("app", m.app)
+                .put("title", m.title).put("text", m.text).put("ts", m.ts).put("canReply", m.canReply)
+            is ClientMsg.PhoneNotifRemoved -> o.put("type", "phoneNotifRemoved").put("id", m.id)
+            is ClientMsg.ScreenState -> {
+                o.put("type", "screenState").put("active", m.active).put("width", m.width)
+                    .put("height", m.height).put("controlReady", m.controlReady)
+                if (!m.error.isNullOrBlank()) o.put("error", m.error)
+            }
+            is ClientMsg.ScreenFrame -> o.put("type", "screenFrame").put("seq", m.seq).put("w", m.width).put("h", m.height).put("data", m.data)
         }
         return o.toString()
     }
@@ -260,6 +328,78 @@ object Wire {
                 "chatDelta" -> ServerMsg.ChatDelta(chatId(o), o.getString("text"))
                 "chatDone" -> ServerMsg.ChatDone(chatId(o), if (o.has("text")) o.getString("text") else null)
                 "chatError" -> ServerMsg.ChatError(chatId(o), o.optString("reason", "internal"), o.optString("message", ""))
+                "clipSync" -> {
+                    val id = o.optString("id", "")
+                    val text = o.optString("text", "")
+                    if (id.isNotEmpty() && text.isNotEmpty() && text.length <= Protocol.MAX_CLIP_CHARS) {
+                        ServerMsg.ClipSync(
+                            id, text, o.optString("app", "").ifBlank { null },
+                            o.optBoolean("pinned", false), o.optLong("ts", 0L), o.optBoolean("silent", false),
+                        )
+                    } else null
+                }
+                "clipPin" -> {
+                    val id = o.optString("id", "")
+                    val text = o.optString("text", "")
+                    if (id.isNotEmpty()) ServerMsg.ClipPin(id, text, o.optBoolean("pinned", true)) else null
+                }
+                "clipRemove" -> {
+                    val id = o.optString("id", "")
+                    if (id.isNotEmpty()) ServerMsg.ClipRemove(id, o.optString("text", "")) else null
+                }
+                "fileStart" -> {
+                    val id = o.optString("id", "")
+                    val name = fileNameOf(o.optString("name", "")) ?: ""
+                    val size = o.optInt("size", -1)
+                    val chunks = o.optInt("chunks", -1)
+                    if (id.isNotEmpty() && name.isNotEmpty() && size in 0..Protocol.MAX_TRANSFER_BYTES && chunks in 0..1024) {
+                        ServerMsg.FileStart(id, name, size, o.optString("mime", "application/octet-stream"), o.optString("sha256", ""), chunks)
+                    } else null
+                }
+                "fileChunk" -> {
+                    val id = o.optString("id", "")
+                    val seq = o.optInt("seq", -1)
+                    val data = o.optString("data", "")
+                    if (id.isNotEmpty() && seq >= 0 && data.isNotEmpty()) ServerMsg.FileChunk(id, seq, data) else null
+                }
+                "fileEnd" -> o.optString("id", "").takeIf { it.isNotEmpty() }?.let { ServerMsg.FileEnd(it) }
+                "fileAck" -> o.optString("id", "").takeIf { it.isNotEmpty() }?.let {
+                    ServerMsg.FileAck(it, o.optBoolean("ok", false), o.optString("error", "").ifBlank { null })
+                }
+                "phoneNotifDismiss" -> o.optString("id", "").takeIf { it.isNotEmpty() }?.let { ServerMsg.PhoneNotifDismiss(it) }
+                "phoneNotifReply" -> {
+                    val id = o.optString("id", "")
+                    val text = o.optString("text", "")
+                    if (id.isNotEmpty() && text.isNotEmpty()) ServerMsg.PhoneNotifReply(id, text.take(1000)) else null
+                }
+                "macNotif" -> {
+                    val id = o.optString("id", "")
+                    if (id.isNotEmpty()) {
+                        ServerMsg.MacNotif(
+                            id,
+                            oneLine(o.optString("app", "Mac"), 64),
+                            oneLine(o.optString("title", ""), 160),
+                            o.optString("text", "").take(500),
+                            o.optLong("ts", 0L),
+                        )
+                    } else null
+                }
+                "screenControl" -> ServerMsg.ScreenControl(
+                    o.optString("action", "stop"),
+                    o.optInt("maxWidth", 440).coerceIn(240, 720),
+                    o.optInt("quality", 55).coerceIn(20, 85),
+                    o.optInt("fps", 10).coerceIn(2, 20),
+                )
+                "screenInput" -> ServerMsg.ScreenInput(
+                    kind = o.optString("kind", ""),
+                    x = o.optDouble("x", 0.5).coerceIn(0.0, 1.0),
+                    y = o.optDouble("y", 0.5).coerceIn(0.0, 1.0),
+                    x2 = o.optDouble("x2", 0.5).coerceIn(0.0, 1.0),
+                    y2 = o.optDouble("y2", 0.5).coerceIn(0.0, 1.0),
+                    durationMs = o.optInt("durationMs", 200).coerceIn(50, 1500),
+                    text = if (o.has("text")) o.optString("text", "").take(500) else null,
+                    key = if (o.has("key")) o.optString("key", "").take(32) else null,
+                )
                 "error" -> ServerMsg.Error(o.optString("code", ""), o.optString("message", ""))
                 else -> null
             }

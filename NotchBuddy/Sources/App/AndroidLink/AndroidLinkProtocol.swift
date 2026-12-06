@@ -18,6 +18,14 @@ enum AndroidLinkProtocol {
     static let defaultPort: UInt16 = 47821
     /// A line over this is a protocol error (the connection closes).
     static let maxLine = 64 * 1024
+    /// Max clipboard text synced across devices (fits comfortably inside maxLine).
+    static let maxClipChars = 24_000
+    /// Raw bytes per file chunk before base64 (~43.7 KiB encoded, well inside 64 KiB line limit).
+    static let fileChunkRawBytes = 32 * 1024
+    /// Max file size transferred across LAN (25 MiB).
+    static let maxTransferBytes = 25 * 1024 * 1024
+    /// Max base64 JPEG payload for a single screen frame (fits inside 64 KiB line limit).
+    static let maxScreenFrameBase64 = 56 * 1024
     /// The desktop dismisses a request after this long (the phone offers it for 120 s).
     static let approvalTTLms: UInt64 = 115_000
 
@@ -237,6 +245,21 @@ enum AndroidLinkIncoming: Equatable {
     case bye
     case decision(fingerprint: String, decision: String)
     case answer(fingerprint: String, picks: [[String]])
+    // Cross-device Copies (cap `clipboard`)
+    case clipSync(id: String, text: String, app: String?, pinned: Bool, ts: UInt64)
+    case clipPin(id: String, text: String, pinned: Bool)
+    case clipRemove(id: String, text: String)
+    // Cross-device Files & Shelf (cap `files`)
+    case fileStart(id: String, name: String, size: Int, mime: String, sha256: String, chunks: Int)
+    case fileChunk(id: String, seq: Int, data: String)
+    case fileEnd(id: String)
+    case fileAck(id: String, ok: Bool, error: String?)
+    // Cross-device Notifications (cap `notifications`)
+    case phoneNotif(id: String, pkg: String, app: String, title: String, text: String, ts: UInt64, canReply: Bool)
+    case phoneNotifRemoved(id: String)
+    // Phone Screen Monitor & Control (cap `screen`)
+    case screenState(active: Bool, width: Int, height: Int, controlReady: Bool, error: String?)
+    case screenFrame(seq: Int, width: Int, height: Int, data: String)
     /// A well-formed message of a type this version ignores (unknown types are ignored, by contract).
     case other(type: String)
 
@@ -256,6 +279,67 @@ enum AndroidLinkIncoming: Equatable {
         case "answer":
             guard let picks = parsePicks(object["picks"]) else { return .other(type: type) }
             return .answer(fingerprint: object["fingerprint"] as? String ?? "", picks: picks)
+        case "clipSync":
+            guard let id = object["id"] as? String, !id.isEmpty,
+                  let text = object["text"] as? String, !text.isEmpty,
+                  AndroidLinkProtocol.length(text) <= AndroidLinkProtocol.maxClipChars else { return .other(type: type) }
+            let app = (object["app"] as? String).map { AndroidLinkProtocol.clip($0, 48) }
+            let pinned = object["pinned"] as? Bool ?? false
+            let ts = Self.uint64(object["ts"]) ?? AndroidLinkProtocol.nowMs()
+            return .clipSync(id: id, text: text, app: app, pinned: pinned, ts: ts)
+        case "clipPin":
+            guard let id = object["id"] as? String, !id.isEmpty,
+                  let text = object["text"] as? String else { return .other(type: type) }
+            return .clipPin(id: id, text: text, pinned: object["pinned"] as? Bool ?? true)
+        case "clipRemove":
+            guard let id = object["id"] as? String, !id.isEmpty else { return .other(type: type) }
+            return .clipRemove(id: id, text: object["text"] as? String ?? "")
+        case "fileStart":
+            guard let id = object["id"] as? String, !id.isEmpty,
+                  let name = object["name"] as? String, !name.isEmpty,
+                  let size = Self.int(object["size"]), size >= 0, size <= AndroidLinkProtocol.maxTransferBytes,
+                  let chunks = Self.int(object["chunks"]), chunks >= 0, chunks <= 1024 else { return .other(type: type) }
+            let mime = object["mime"] as? String ?? "application/octet-stream"
+            let sha = object["sha256"] as? String ?? ""
+            return .fileStart(id: id, name: name, size: size, mime: mime, sha256: sha, chunks: chunks)
+        case "fileChunk":
+            guard let id = object["id"] as? String, !id.isEmpty,
+                  let seq = Self.int(object["seq"]), seq >= 0,
+                  let data = object["data"] as? String, !data.isEmpty else { return .other(type: type) }
+            return .fileChunk(id: id, seq: seq, data: data)
+        case "fileEnd":
+            guard let id = object["id"] as? String, !id.isEmpty else { return .other(type: type) }
+            return .fileEnd(id: id)
+        case "fileAck":
+            guard let id = object["id"] as? String, !id.isEmpty else { return .other(type: type) }
+            return .fileAck(id: id, ok: object["ok"] as? Bool ?? false, error: object["error"] as? String)
+        case "phoneNotif":
+            guard let id = object["id"] as? String, !id.isEmpty else { return .other(type: type) }
+            let pkg = AndroidLinkProtocol.clip(object["pkg"] as? String ?? "", 120)
+            let app = AndroidLinkProtocol.clip(object["app"] as? String ?? pkg, 64)
+            let title = AndroidLinkProtocol.clip(object["title"] as? String ?? "", 200)
+            let text = AndroidLinkProtocol.clip(object["text"] as? String ?? "", 1000)
+            let ts = Self.uint64(object["ts"]) ?? AndroidLinkProtocol.nowMs()
+            let canReply = object["canReply"] as? Bool ?? false
+            return .phoneNotif(id: id, pkg: pkg, app: app, title: title, text: text, ts: ts, canReply: canReply)
+        case "phoneNotifRemoved":
+            guard let id = object["id"] as? String, !id.isEmpty else { return .other(type: type) }
+            return .phoneNotifRemoved(id: id)
+        case "screenState":
+            return .screenState(
+                active: object["active"] as? Bool ?? false,
+                width: Self.int(object["width"]) ?? 0,
+                height: Self.int(object["height"]) ?? 0,
+                controlReady: object["controlReady"] as? Bool ?? false,
+                error: object["error"] as? String
+            )
+        case "screenFrame":
+            guard let seq = Self.int(object["seq"]),
+                  let w = Self.int(object["w"]), w > 0,
+                  let h = Self.int(object["h"]), h > 0,
+                  let data = object["data"] as? String,
+                  !data.isEmpty, data.utf8.count <= AndroidLinkProtocol.maxScreenFrameBase64 else { return .other(type: type) }
+            return .screenFrame(seq: seq, width: w, height: h, data: data)
         default:
             return .other(type: type)
         }
@@ -279,6 +363,11 @@ enum AndroidLinkIncoming: Equatable {
 
     private static func int(_ value: Any?) -> Int? {
         if let n = value as? NSNumber { return n.intValue }
+        return nil
+    }
+
+    private static func uint64(_ value: Any?) -> UInt64? {
+        if let n = value as? NSNumber, n.int64Value >= 0 { return n.uint64Value }
         return nil
     }
 }

@@ -38,6 +38,12 @@ struct IslandRootView: View {
 struct CornerBot: View {
     @ObservedObject var state: AppState
 
+    #if !APPSTORE
+    private var isSystemMonitorView: Bool { state.mode == .expanded && (state.view == .systemMonitor || state.view == .cleanStorage || state.view == .clips || state.view == .totp || state.view == .devTools || state.view == .passwords || state.view == .phone || state.view == .upload || state.view == .mainMenu) }
+    #else
+    private var isSystemMonitorView: Bool { state.mode == .expanded && (state.view == .upload || state.view == .mainMenu) }
+    #endif
+
     var body: some View {
         let p = state.islandPlacement
         let upload = UploadSequenceEngine.shared
@@ -49,13 +55,15 @@ struct CornerBot: View {
             ? min(300, 240 + CGFloat(state.chatHistory.count) * 40) : fixedH
         let hidden = state.mode == .expanded && (state.view == .greeting
             || (upload.isActive && [.upload, .uploading, .choose].contains(state.view)))
-        BotPlacement(state: state, islandW: w, islandH: h,
-                     shift: CGSize(width: p.isRight ? w - box : 0, height: p.isBottom ? h - box : 0),
-                     damping: 0.92)
+        if !isSystemMonitorView {
+            BotPlacement(state: state, islandW: w, islandH: h,
+                 shift: CGSize(width: p.isRight ? w - box : 0, height: p.isBottom ? h - box : 0),
+                 damping: 0.92)
             .frame(width: box, height: box)
             .opacity(hidden ? 0 : 1)
             .animation(.easeInOut(duration: 0.25), value: hidden)
             .allowsHitTesting(false)
+        }
     }
 }
 
@@ -88,9 +96,27 @@ struct IslandContainer: View {
     private let closeEase  = Animation.timingCurve(0.45, 0, 0.2, 1, duration: 0.34)
 
     private var chatPromptHeight: CGFloat {
+        if state.islandEnlarged {
+            return islandSize(mode: .expanded, view: .prompt, nw: state.notchWidth, nh: state.notchHeight).1
+        }
         let base: CGFloat = 240
         let perMsg: CGFloat = 40
         return min(300, base + CGFloat(state.chatHistory.count) * perMsg)
+    }
+
+    #if !APPSTORE
+    private var isSystemMonitorView: Bool { state.mode == .expanded && (state.view == .systemMonitor || state.view == .cleanStorage || state.view == .clips || state.view == .totp || state.view == .devTools || state.view == .passwords || state.view == .phone || state.view == .upload || state.view == .mainMenu) }
+    #else
+    private var isSystemMonitorView: Bool { state.mode == .expanded && (state.view == .upload || state.view == .mainMenu) }
+    #endif
+
+    private var compactMonitorVisible: Bool {
+        #if !APPSTORE
+        state.mode == .compact && !state.islandPlacement.isCorner
+            && state.activeIntegrations.contains(PillCatalog.systemMonitorPillId)
+        #else
+        false
+        #endif
     }
 
     /// Pixels the content must be pushed down to clear the concave ear transparent area.
@@ -187,7 +213,7 @@ struct IslandContainer: View {
             // fire from the current position (e.g. choose at 60,101) when canvas deactivates.
             // Hidden during upload canvas or greeting (both draw their own Mochi).
             // In a corner, Mochi is drawn by IslandRootView (CornerBot), over the island.
-            if !state.islandPlacement.isCorner {
+            if !state.islandPlacement.isCorner && !isSystemMonitorView {
             BotPlacement(state: state, islandW: islandWidth, islandH: islandHeight)
                 // Keep idle animations inside the resting strip. Expanded views
                 // retain the panel's full height for particles and hands.
@@ -198,6 +224,13 @@ struct IslandContainer: View {
                 .opacity(uploadActive || greetingActive ? 0 : 1)
                 .animation(.easeInOut(duration: 0.25), value: uploadActive || greetingActive)
             }
+
+            #if !APPSTORE
+            if compactMonitorVisible {
+                SystemMonitorCompactView()
+                    .frame(width: islandWidth, height: islandHeight)
+            }
+            #endif
 
             CountdownBar(state: state, islandW: islandWidth)
 
@@ -219,7 +252,7 @@ struct IslandContainer: View {
 
             Group {
                 // In a corner the tile holds Mochi alone: no room for the mini Mochis.
-                if state.mode == .compact && !state.islandPlacement.isCorner {
+                if state.mode == .compact && !state.islandPlacement.isCorner && !compactMonitorVisible {
                     CompactMiniGrid(state: state)
                         .scaleEffect(IslandRestingLayout(width: islandWidth, height: islandHeight).miniGridScale)
                         .position(x: islandWidth - 40, y: islandHeight / 2)
@@ -258,6 +291,15 @@ struct IslandContainer: View {
             withAnimation(openSpring) {
                 islandWidth  = w
                 islandHeight = newView == .prompt ? chatPromptHeight : h
+            }
+        }
+        .onChange(of: compactMonitorVisible) { _, _ in
+            guard state.mode == .compact else { return }
+            let (w, h) = islandSize(mode: state.mode, view: state.view,
+                                    nw: state.notchWidth, nh: state.notchHeight)
+            withAnimation(openSpring) {
+                islandWidth = w
+                islandHeight = h
             }
         }
         .onChange(of: state.chatHistory.count) { _, _ in
@@ -523,7 +565,7 @@ func botPosition(mode: IslandMode, view: IslandView, islandW: CGFloat, islandH: 
             : (islandW / 2, resting.botCenterY, resting.botDiameter, 1)
     case .compact: return (40, resting.botCenterY, resting.botDiameter, 1)
     case .expanded:
-        let layout = IslandConst.viewLayouts[view]!
+        let layout = IslandConst.viewLayouts[view] ?? ViewLayout(height: 160, botX: 68, botY: nil, botDiameter: 58, agentMode: .none)
         let diameter = layout.botDiameter
         // Uploading: Mochi dot rides the leading edge of the progress fill.
         // Bar in island coords: left=36, width=526. cx = 36 + progress*526 (dot center at fill right edge).
@@ -648,8 +690,13 @@ struct IslandContentView: View {
                     // Views that fill available height instead of the fixed 98pt content frame:
                     // chat (prompt) is always flexible; mail is flexible only when active so
                     // it doesn't push the ZStack taller when inactive.
+                    #if !APPSTORE
+                    let isMonitorTall = (v == .systemMonitor || v == .cleanStorage || v == .clips || v == .totp || v == .devTools || v == .passwords || v == .phone || v == .upload || v == .mainMenu) && active
+                    #else
+                    let isMonitorTall = (v == .upload || v == .mainMenu) && active
+                    #endif
                     let isTall = v == .prompt || ((v == .mail || v == .whatsNew) && active)
-                        || (v == .overview && active && cornerHome)
+                        || (v == .overview && active && cornerHome) || isMonitorTall
                     let anim: Animation = active
                         ? .spring(response: 0.4, dampingFraction: 0.8).delay(0.16)
                         : .easeIn(duration: 0.16)
@@ -685,67 +732,66 @@ struct IslandContentView: View {
 
 struct IslandHeader: View {
     @ObservedObject var state: AppState
+    @ObservedObject private var menu: HeaderMenuStore
+    @State private var menuHovered  = false
     @State private var gearHovered  = false
     @State private var soundHovered = false
     @State private var closeHovered = false
 
+    init(state: AppState) {
+        self.state = state
+        self.menu = state.headerMenu
+    }
+
     /// Pending approval or mail draft: the island refuses to fold (fsm.isHeldOpen), so the
     /// close cross is not shown.
     private var heldOpen: Bool { state.pendingApproval != nil || state.voiceMailDraft != nil }
+    private var avoidsNotch: Bool { state.hasNotch && state.islandPlacement == .notch }
 
     var body: some View {
-        HStack(spacing: 0) {
-            // Left: tab capsules
-            HStack(spacing: 5) {
-                TabButton(icon: "house.fill", view: .overview, state: state)
-                TabButton(icon: "bubble.left.fill", view: .prompt, state: state, preAction: {
-                    #if !APPSTORE
-                    if state.promptContext == nil {
-                        state.promptContext = WindowContextCapture.captureActive(from: state.lastExternalApp)
-                    }
-                    #endif
-                })
-                TabButton(icon: "plus", view: .upload, state: state)
-                #if !APPSTORE
-                // A new Claude Code session, in a project, from here.
-                TabButton(icon: "terminal", view: .launch, state: state)
-                #endif
-            }
-            .padding(.leading, 14)
-
-            Spacer()
-
-            // Right: plan pill (GitHub build, home view only) + action icons
-            HStack(spacing: 8) {
-                #if !APPSTORE
-                // Claude and Codex both on: only Claude here (two pills and the icons do not
-                // clear the notch); Codex is a row in the Claude plan card.
-                if state.view == .overview && state.showPlanInNotch && state.planRelayInstalled {
-                    ClaudePlanHeaderPill(state: state)
-                } else if state.view == .overview && state.showCodexPlanInNotch {
-                    ClaudePlanHeaderPill(state: state, codex: true)
-                }
-                #endif
-                HStack(spacing: 14) {
-                    Button(action: {
+        let leftPinned = menu.pinnedItems(on: .left, state: state)
+        let rightPinned = menu.pinnedItems(on: .right, state: state)
+        GeometryReader { geometry in
+            let wingWidth: CGFloat? = avoidsNotch
+                ? max(0, (geometry.size.width - state.notchWidth - 16) / 2)
+                : nil
+            HStack(spacing: 0) {
+                // Left: Main Menu launcher + user-pinned left items
+                HStack(spacing: avoidsNotch ? 4 : 5) {
+                    Button {
                         withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
-                            state.view = .settings
+                            state.view = state.view == .mainMenu ? .overview : .mainMenu
                         }
-                    }) {
-                        Image(systemName: state.view == .settings ? "gearshape.fill" : "gearshape")
-                            .font(.system(size: 14))
-                            .foregroundColor(state.view == .settings || gearHovered ? Color(hex: "#F5F6F8") : Color(hex: "#8E939C"))
+                    } label: {
+                        Image(systemName: state.view == .mainMenu ? "square.grid.2x2.fill" : "square.grid.2x2")
+                            .font(.system(size: 13))
+                            .foregroundColor(state.view == .mainMenu ? Color(hex: "#F5F6F8") : (menuHovered ? Color(hex: "#B0B5BE") : Color(hex: "#8E939C")))
+                            .frame(width: 30, height: 22)
+                            .background(
+                                state.view == .mainMenu ? Color(hex: "#1D1F23") :
+                                menuHovered ? Color.white.opacity(0.07) : Color.clear
+                            )
+                            .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
-                    .onHover { gearHovered = $0 }
+                    .onHover { menuHovered = $0 }
+                    .help("Main Menu — open features & pin to header")
+                    .accessibilityLabel("Main Menu")
 
-                    Button(action: { state.soundEnabled.toggle() }) {
-                        Image(systemName: state.soundEnabled ? "speaker.wave.2" : "speaker.slash")
-                            .font(.system(size: 14))
-                            .foregroundColor(soundHovered ? Color(hex: "#F5F6F8") : Color(hex: "#8E939C"))
+                    ForEach(leftPinned) { item in
+                        headerItemView(item)
                     }
-                    .buttonStyle(.plain)
-                    .onHover { soundHovered = $0 }
+                }
+                .padding(.leading, 14)
+                .frame(width: wingWidth, alignment: .leading)
+
+                Spacer(minLength: 0)
+
+                // Right: user-pinned right items + close cross
+                HStack(spacing: avoidsNotch ? 4 : 10) {
+                    ForEach(rightPinned) { item in
+                        headerItemView(item)
+                    }
 
                     // Fold back to the compact island now, without waiting for the timer.
                     if !heldOpen {
@@ -761,10 +807,124 @@ struct IslandHeader: View {
                         .onHover { closeHovered = $0 }
                     }
                 }
+                .padding(.trailing, 16)
+                .frame(width: wingWidth, alignment: .trailing)
             }
-            .padding(.trailing, 16)
+            .frame(maxHeight: .infinity)
         }
-        .frame(maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private func headerItemView(_ item: HeaderMenuItem) -> some View {
+        switch item {
+        case .overview:
+            TabButton(icon: "house.fill", view: .overview, state: state)
+                .help("Home")
+        case .prompt:
+            TabButton(icon: "bubble.left.fill", view: .prompt, state: state, preAction: {
+                #if !APPSTORE
+                if state.promptContext == nil {
+                    state.promptContext = WindowContextCapture.captureActive(from: state.lastExternalApp)
+                }
+                #endif
+            })
+            .help("Chat")
+        case .systemMonitor:
+            #if !APPSTORE
+            TabButton(icon: "chart.bar.xaxis", view: .systemMonitor, state: state, preAction: {
+                state.setFocus(PillCatalog.systemMonitorPillId)
+            })
+            .help(String(localized: "hub.page.system-monitor"))
+            .accessibilityLabel(String(localized: "hub.page.system-monitor"))
+            #endif
+        case .cleanStorage:
+            #if !APPSTORE
+            TabButton(icon: "externaldrive", view: .cleanStorage, state: state)
+                .help("Clean Storage")
+                .accessibilityLabel("Clean Storage")
+            #endif
+        case .clips:
+            #if !APPSTORE
+            TabButton(icon: "doc.on.clipboard", view: .clips, state: state)
+                .help("Copies")
+                .accessibilityLabel("Copies")
+            #endif
+        case .totp:
+            #if !APPSTORE
+            TabButton(icon: "lock.shield", view: .totp, state: state)
+                .help("2FA / TOTP")
+                .accessibilityLabel("2FA / TOTP")
+            #endif
+        case .devTools:
+            #if !APPSTORE
+            TabButton(icon: "wrench.and.screwdriver", view: .devTools, state: state)
+                .help("Dev Tools")
+                .accessibilityLabel("Dev Tools")
+            #endif
+        case .passwords:
+            #if !APPSTORE
+            TabButton(icon: "key.fill", view: .passwords, state: state)
+                .help("Passwords")
+                .accessibilityLabel("Passwords")
+            #endif
+        case .phone:
+            #if !APPSTORE
+            TabButton(icon: "iphone", view: .phone, state: state)
+                .help("Android Phone")
+                .accessibilityLabel("Android Phone")
+            #endif
+        case .launch:
+            #if !APPSTORE
+            TabButton(icon: "terminal", view: .launch, state: state)
+                .help("Launch Claude Code session")
+                .accessibilityLabel("Launch Session")
+            #endif
+        case .claudePlan:
+            #if !APPSTORE
+            if state.view == .overview && state.showPlanInNotch && state.planRelayInstalled {
+                ClaudePlanHeaderPill(state: state)
+            } else if state.view == .overview && state.showCodexPlanInNotch {
+                ClaudePlanHeaderPill(state: state, codex: true)
+            }
+            #endif
+        case .upload:
+            TabButton(icon: "tray.and.arrow.down", view: .upload, state: state)
+                .help("Files & Shelf")
+                .accessibilityLabel("Files & Shelf")
+        case .settings:
+            Button(action: {
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                    state.view = .settings
+                }
+            }) {
+                Image(systemName: state.view == .settings ? "gearshape.fill" : "gearshape")
+                    .font(.system(size: 14))
+                    .foregroundColor(state.view == .settings || gearHovered ? Color(hex: "#F5F6F8") : Color(hex: "#8E939C"))
+            }
+            .buttonStyle(.plain)
+            .onHover { gearHovered = $0 }
+            .help("Settings")
+        case .sound:
+            Button(action: { state.soundEnabled.toggle() }) {
+                Image(systemName: state.soundEnabled ? "speaker.wave.2" : "speaker.slash")
+                    .font(.system(size: 14))
+                    .foregroundColor(soundHovered ? Color(hex: "#F5F6F8") : Color(hex: "#8E939C"))
+            }
+            .buttonStyle(.plain)
+            .onHover { soundHovered = $0 }
+            .help(state.soundEnabled ? "Mute sound" : "Unmute sound")
+        case .enlarge:
+            Button { state.islandEnlarged.toggle() } label: {
+                Image(systemName: state.islandEnlarged ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 14))
+                    .foregroundColor(Color(hex: "#8E939C"))
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(state.islandEnlarged ? "Restore island size" : "Expand island")
+            .accessibilityLabel(state.islandEnlarged ? "Restore island size" : "Expand island")
+        }
     }
 }
 

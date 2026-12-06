@@ -5,12 +5,16 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
 import android.net.Uri
 import android.util.Log
+import android.widget.RemoteViews
+import android.widget.Toast
 import com.coucou.android.MainActivity
 import com.coucou.android.R
 import com.coucou.android.core.ApprovalChannels
@@ -37,6 +41,7 @@ class Notifications(private val context: Context) {
     init {
         nm.deleteNotificationChannel("approvals")
         nm.deleteNotificationChannel("approvals_v2")
+        nm.cancel(7100)
         createChannels()
     }
 
@@ -116,12 +121,32 @@ class Notifications(private val context: Context) {
         val g = model?.glance()
         ongoingGate.forget()
         ongoingGate.shouldPost(g) // what the service posts is now the last notification
-        return ongoing(g)
+        return ongoing(g, model)
     }
 
-    private fun ongoing(g: Glance?): Notification {
+    private fun ongoing(g: Glance?, model: AppModel? = null): Notification {
         val title = g?.headline ?: context.getString(R.string.status_connecting)
-        val detail = g?.detail.orEmpty()
+        val baseDetail = g?.detail.orEmpty()
+        val lastMacClip = model?.syncHub?.latestMacClip()
+        val lastClipRaw = lastMacClip?.text
+        val lastClipPreview = lastClipRaw?.replace('\n', ' ')?.take(72)
+        val lastMacFile = model?.syncHub?.latestMacFile()
+        val detail = when {
+            g?.connected == true && !lastClipPreview.isNullOrBlank() -> "$baseDetail · Copy: $lastClipPreview"
+            g?.connected == true && lastMacFile != null -> "$baseDetail · File: ${lastMacFile.name}"
+            else -> baseDetail
+        }
+        val tapIntent = if (g?.connected == true) {
+            PendingIntent.getActivity(
+                context,
+                7010,
+                Intent(context, LaunchActivity::class.java)
+                    .putExtra(LaunchActivity.EXTRA_SYNC_ACTION, com.coucou.android.core.PendingLaunch.SyncAction.OPEN_HUB.key),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        } else {
+            open(null, false, 0)
+        }
         val b = Notification.Builder(context, CH_LINK)
             .setSmallIcon(R.drawable.ic_stat_mochi)
             .setContentTitle(title)
@@ -137,9 +162,96 @@ class Notifications(private val context: Context) {
                     .setContentText(if (g?.connected == true) context.getString(R.string.status_connected) else context.getString(R.string.status_not_connected))
                     .build(),
             )
-            .setContentIntent(open(null, false, 0))
-        if (g != null && g.lines.isNotEmpty()) {
-            b.setStyle(Notification.BigTextStyle().bigText(g.lines.joinToString("\n") { "${it.agent}: ${it.text}" }).setSummaryText(detail))
+            .setContentIntent(tapIntent)
+        val expandedLines = buildList {
+            if (g != null && g.lines.isNotEmpty()) {
+                for (line in g.lines) add("${line.agent}: ${line.text}")
+            }
+            if (g?.connected == true) {
+                if (!lastClipPreview.isNullOrBlank()) add("Last copy: $lastClipPreview")
+                if (lastMacFile != null) add("Last file: ${lastMacFile.name}")
+            }
+        }
+        if (g?.connected == true) {
+            if (baseDetail.isNotBlank()) b.setSubText(baseDetail)
+
+            val copyLastPi = if (!lastClipRaw.isNullOrBlank()) {
+                PendingIntent.getBroadcast(
+                    context, 7011,
+                    Intent(context, ActionReceiver::class.java)
+                        .setAction(ACTION_COPY_CLIP)
+                        .putExtra(EXTRA_CLIP_TEXT, lastClipRaw),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            } else {
+                tapIntent
+            }
+            val sendCopyPi = PendingIntent.getActivity(
+                context, 7012,
+                Intent(context, com.coucou.android.sync.QuickClipboardPushActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val sendFilePi = PendingIntent.getActivity(
+                context, 7015,
+                Intent(context, LaunchActivity::class.java)
+                    .putExtra(LaunchActivity.EXTRA_SYNC_ACTION, com.coucou.android.core.PendingLaunch.SyncAction.PICK_FILE.key),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val screenActive = model?.syncHub?.screenMirrorActive == true
+            val screenPi = if (screenActive) {
+                PendingIntent.getBroadcast(
+                    context, 7013,
+                    Intent(context, ActionReceiver::class.java).setAction(ACTION_STOP_SCREEN),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            } else {
+                PendingIntent.getActivity(
+                    context, 7014,
+                    Intent(context, LaunchActivity::class.java)
+                        .putExtra(LaunchActivity.EXTRA_SYNC_ACTION, com.coucou.android.core.PendingLaunch.SyncAction.START_SCREEN.key),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            }
+            val screenLabel = if (screenActive) "Stop" else "Screen"
+
+            val compactHeadline = when {
+                !lastClipPreview.isNullOrBlank() -> "$title · $lastClipPreview"
+                lastMacFile != null -> "$title · ${lastMacFile.name}"
+                expandedLines.isNotEmpty() -> "$title · ${expandedLines.first()}"
+                else -> title
+            }
+            val compact = RemoteViews(context.packageName, R.layout.notif_connected_compact).apply {
+                setTextViewText(R.id.notif_title, compactHeadline)
+                setTextViewText(R.id.btn_copy_last, "Copy Last")
+                setTextViewText(R.id.btn_send_copy, "Send Copy")
+                setTextViewText(R.id.btn_send_file, "Send File")
+                setTextViewText(R.id.btn_screen, screenLabel)
+                setOnClickPendingIntent(R.id.btn_copy_last, copyLastPi)
+                setOnClickPendingIntent(R.id.btn_send_copy, sendCopyPi)
+                setOnClickPendingIntent(R.id.btn_send_file, sendFilePi)
+                setOnClickPendingIntent(R.id.btn_screen, screenPi)
+            }
+
+            val expanded = RemoteViews(context.packageName, R.layout.notif_connected_expanded).apply {
+                setTextViewText(R.id.notif_title, title)
+                val bodyText = expandedLines.joinToString("\n").ifBlank { baseDetail }
+                setTextViewText(R.id.notif_body, bodyText)
+                setTextViewText(R.id.btn_copy_last, "Copy Last")
+                setTextViewText(R.id.btn_send_copy, "Send Copy")
+                setTextViewText(R.id.btn_send_file, "Send File")
+                setTextViewText(R.id.btn_screen, screenLabel)
+                setOnClickPendingIntent(R.id.btn_copy_last, copyLastPi)
+                setOnClickPendingIntent(R.id.btn_send_copy, sendCopyPi)
+                setOnClickPendingIntent(R.id.btn_send_file, sendFilePi)
+                setOnClickPendingIntent(R.id.btn_screen, screenPi)
+            }
+
+            b.setStyle(Notification.DecoratedCustomViewStyle())
+                .setCustomContentView(compact)
+                .setCustomBigContentView(expanded)
+        } else if (expandedLines.isNotEmpty()) {
+            b.setStyle(Notification.BigTextStyle().bigText(expandedLines.joinToString("\n")).setSummaryText(baseDetail))
         }
         return b.build()
     }
@@ -156,7 +268,16 @@ class Notifications(private val context: Context) {
     private val ongoingGate = OngoingGate()
 
     fun updateOngoing(model: AppModel, g: Glance = model.glance()) {
-        if (model.mode == Mode.PAIRED && ongoingGate.shouldPost(g)) runCatching { nm.notify(ONGOING_ID, ongoing(g)) }
+        if (model.mode == Mode.PAIRED && ongoingGate.shouldPost(g)) runCatching { nm.notify(ONGOING_ID, ongoing(g, model)) }
+    }
+
+    fun forceUpdateOngoing(model: AppModel) {
+        if (model.mode == Mode.PAIRED) {
+            val g = model.glance()
+            ongoingGate.forget()
+            ongoingGate.shouldPost(g)
+            runCatching { nm.notify(ONGOING_ID, ongoing(g, model)) }
+        }
     }
 
     fun showApproval(r: ApprovalRequest, agentName: String, alert: OverlayPolicy.ApprovalAlert = OverlayPolicy.ApprovalAlert.HEADS_UP) {
@@ -256,16 +377,38 @@ class Notifications(private val context: Context) {
         const val CH_UPDATES = "updates"
         const val ONGOING_ID = NotificationIds.ONGOING_ID
         const val ACTION_DENY = "com.coucou.android.DENY"
+        const val ACTION_COPY_CLIP = "com.coucou.android.COPY_CLIP"
+        const val ACTION_PIN_CLIP = "com.coucou.android.PIN_CLIP"
+        const val ACTION_STOP_SCREEN = "com.coucou.android.STOP_SCREEN"
         const val EXTRA_FP = "fingerprint"
         const val EXTRA_ALLOW = "allow"
+        const val EXTRA_CLIP_TEXT = "clip_text"
     }
 }
 
-/** Handles the Deny button. Denying needs no biometric check: it can only make things safer. */
+/** Handles notification button actions (Deny, Copy Last, Pin, Stop Screen). */
 class ActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Notifications.ACTION_DENY) return
-        val fp = intent.getStringExtra(Notifications.EXTRA_FP) ?: return
-        (context.applicationContext as CoucouApp).model.decide(fp, allow = false)
+        val app = context.applicationContext as? CoucouApp ?: return
+        when (intent.action) {
+            Notifications.ACTION_DENY -> {
+                val fp = intent.getStringExtra(Notifications.EXTRA_FP) ?: return
+                app.model.decide(fp, allow = false)
+            }
+            Notifications.ACTION_COPY_CLIP -> {
+                val text = intent.getStringExtra(Notifications.EXTRA_CLIP_TEXT) ?: return
+                app.model.syncHub.copyTextFromNotification(text)
+                val preview = text.replace('\n', ' ').take(32)
+                Toast.makeText(context, "Copied: $preview", Toast.LENGTH_SHORT).show()
+            }
+            Notifications.ACTION_PIN_CLIP -> {
+                val text = intent.getStringExtra(Notifications.EXTRA_CLIP_TEXT) ?: return
+                app.model.syncHub.pinTextFromNotification(text)
+                Toast.makeText(context, "Pinned & synced to Mac", Toast.LENGTH_SHORT).show()
+            }
+            Notifications.ACTION_STOP_SCREEN -> {
+                com.coucou.android.sync.ScreenMirrorService.stop(context)
+            }
+        }
     }
 }

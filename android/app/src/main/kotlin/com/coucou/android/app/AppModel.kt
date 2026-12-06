@@ -68,6 +68,7 @@ class AppModel(private val context: Context) : LinkListener {
     private val store = SecureStore(context)
     val sounds = SoundPlayer(context)
     val notifier = Notifications(context)
+    val syncHub = com.coucou.android.sync.SyncHubStore(context, { link }, onOngoingRefresh = { notifier.forceUpdateOngoing(this) })
 
     /** Set only by LaunchActivity (not exported), read by MainActivity: see [com.coucou.android.core.PendingLaunch]. */
     val launch = com.coucou.android.core.PendingLaunch()
@@ -856,7 +857,10 @@ class AppModel(private val context: Context) : LinkListener {
             if (state == LinkState.CONNECTED) finder.connected() // found it (or never lost it): stop looking
             // A card for a request we can no longer answer would only produce "no longer pending".
             if (state != LinkState.CONNECTED && mode == Mode.PAIRED) dropApprovals()
-            if (state != LinkState.CONNECTED) chatLinkLost()
+            if (state != LinkState.CONNECTED) {
+                chatLinkLost()
+                syncHub.onDisconnected()
+            }
             refreshIsland()
         }
     }
@@ -876,6 +880,8 @@ class AppModel(private val context: Context) : LinkListener {
             if (Protocol.CAP_RECAP !in caps) recap = null
             pushGlance() // the Usage Ring says to turn it on
             if (Protocol.CAP_SERVICES !in caps) services = emptyList()
+            if (Protocol.CAP_CLIPBOARD in caps) syncHub.syncAllToMac()
+            notifier.forceUpdateOngoing(this)
         }
     }
 
@@ -922,6 +928,19 @@ class AppModel(private val context: Context) : LinkListener {
     override fun onChatError(id: String, reason: String, message: String) {
         main.post { chatSession.onError(id, reason); chatChanged(save = true) }
     }
+
+    override fun onClipSync(msg: com.coucou.android.link.ServerMsg.ClipSync) = syncHub.onRemoteClipSync(msg)
+    override fun onClipPin(msg: com.coucou.android.link.ServerMsg.ClipPin) = syncHub.onRemoteClipPin(msg)
+    override fun onClipRemove(msg: com.coucou.android.link.ServerMsg.ClipRemove) = syncHub.onRemoteClipRemove(msg)
+    override fun onFileStart(msg: com.coucou.android.link.ServerMsg.FileStart) = syncHub.onRemoteFileStart(msg)
+    override fun onFileChunk(msg: com.coucou.android.link.ServerMsg.FileChunk) = syncHub.onRemoteFileChunk(msg)
+    override fun onFileEnd(msg: com.coucou.android.link.ServerMsg.FileEnd) = syncHub.onRemoteFileEnd(msg)
+    override fun onFileAck(msg: com.coucou.android.link.ServerMsg.FileAck) = syncHub.onRemoteFileAck(msg)
+    override fun onPhoneNotifDismiss(id: String) = syncHub.onRemotePhoneNotifDismiss(id)
+    override fun onPhoneNotifReply(id: String, text: String) = syncHub.onRemotePhoneNotifReply(id, text)
+    override fun onMacNotif(msg: com.coucou.android.link.ServerMsg.MacNotif) = syncHub.onRemoteMacNotif(msg)
+    override fun onScreenControl(msg: com.coucou.android.link.ServerMsg.ScreenControl) = syncHub.onRemoteScreenControl(msg)
+    override fun onScreenInput(msg: com.coucou.android.link.ServerMsg.ScreenInput) = syncHub.onRemoteScreenInput(msg)
 
     override fun onSessions(sessions: List<SessionInfo>) {
         main.post {

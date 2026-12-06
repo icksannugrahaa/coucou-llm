@@ -79,7 +79,7 @@ final class IslandWindowController: NSWindowController {
         let nW = geometry.width
         let nH = geometry.height
 
-        let panelW: CGFloat = 720
+        let panelW: CGFloat = 980
         let panelH: CGFloat = 560
         let origin = AppState.shared.islandPlacement.panelOrigin(
             screen: screen.frame, visible: screen.visibleFrame, panelSize: CGSize(width: panelW, height: panelH))
@@ -133,26 +133,20 @@ final class IslandWindowController: NSWindowController {
         // AppKit routes NSDraggingDestination events to registered views independently of hitTest.
         let dropView = FileDropNSView(frame: NSRect(origin: .zero, size: contentSize))
         dropView.autoresizingMask = [.width, .height]
-        dropView.onDragEntered = { [weak self] loc in
+        dropView.onDragEntered = { _ in
             Task { @MainActor in
-                let iLoc = self?.windowToIsland(loc) ?? CGPoint(x: 320, y: 88)
                 AppState.shared.fileDragOver = true
                 // The voice mail card stays on screen: the file will be its attachment.
                 if AppState.shared.voiceMailDraft != nil && AppState.shared.view == .mail {
                     NotificationCenter.default.post(name: .botMorphTo, object: CGFloat(1))
                     return
                 }
-                // enterZone sets isActive=true BEFORE hookExpand triggers re-render,
-                // so IslandContainer sees isActive=true when state.view becomes .upload.
-                UploadSequenceEngine.shared.enterZone(x: iLoc.x, y: iLoc.y)
+                // Expand directly into unified Files & Shelf view (default shelf + upload actions).
                 NotificationCenter.default.post(name: .hookExpand, object: IslandView.upload)
-                NotificationCenter.default.post(name: .botMorphTo, object: CGFloat(1))
             }
         }
-        dropView.onDragUpdated = { [weak self, weak container] loc in
+        dropView.onDragUpdated = { [weak container] loc in
             Task { @MainActor in
-                let iLoc = self?.windowToIsland(loc) ?? CGPoint(x: 320, y: 88)
-                UploadSequenceEngine.shared.updateCursor(x: iLoc.x, y: iLoc.y)
                 #if !APPSTORE
                 // Over one of the sessions on the drop card: that session takes the file.
                 let top = CGPoint(x: loc.x, y: (container?.bounds.height ?? 0) - loc.y)
@@ -190,7 +184,15 @@ final class IslandWindowController: NSWindowController {
                     return
                 }
                 #endif
-                await FileDropHandler.handle(urls: urls, state: AppState.shared)
+                // Default: land into unified File Shelf (with 1-click Ask AI / Email / Drag out).
+                AppState.shared.fileDragOver = false
+                AppState.shared.dropSessionTarget = nil
+                let added = FileShelfStore.shared.addFiles(urls)
+                if let first = added.first {
+                    AppState.shared.droppedFile = DroppedFile(url: first.url, name: first.name)
+                }
+                SoundEngine.shared.play("approve")
+                NotificationCenter.default.post(name: .hookExpand, object: IslandView.upload)
             }
         }
 
@@ -208,13 +210,18 @@ final class IslandWindowController: NSWindowController {
         VoiceActionRunner.shared.configureLive()
         #endif
 
-        // Make panel key whenever the prompt/chat view becomes active
+        // Make panel key whenever a view with TextFields becomes active
         // (nonactivatingPanel never auto-becomes key, but TextField needs it)
         viewSubscription = state.$view
             .receive(on: DispatchQueue.main)
             .sink { [weak self] newView in
                 guard let self else { return }
-                if newView == .prompt || newView == .launch {
+                #if !APPSTORE
+                let needsKey = newView == .prompt || newView == .launch || newView == .totp || newView == .clips || newView == .devTools || newView == .passwords || newView == .phone || newView == .upload
+                #else
+                let needsKey = newView == .prompt || newView == .launch || newView == .upload
+                #endif
+                if needsKey {
                     self.islandPanel.makeKey()
                 }
             }
@@ -361,6 +368,9 @@ final class IslandWindowController: NSWindowController {
 
         // An approval, or an email prepared by voice, stays open until I click.
         #if !APPSTORE
+        fsm.isAutoCollapseSuspended = {
+            AppState.shared.mode == .expanded && (AppState.shared.view == .cleanStorage || AppState.shared.view == .clips || AppState.shared.view == .totp || AppState.shared.view == .devTools || AppState.shared.view == .passwords || AppState.shared.view == .phone || AppState.shared.view == .upload || AppState.shared.view == .mainMenu)
+        }
         // A WhatsApp reply being typed holds the island open, like a voice mail draft.
         fsm.isHeldOpen = { AppState.shared.pendingApproval != nil || AppState.shared.voiceMailDraft != nil
                            || WhatsAppController.shared.composing }
@@ -534,7 +544,7 @@ final class IslandWindowController: NSWindowController {
             }
             fsm.mouseEntered()
         }
-        if !inIsland && previouslyInIsland {
+        if !inIsland && previouslyInIsland && !FileShelfDragNSView.isDraggingOut {
             fsm.mouseLeft()
         }
 
@@ -803,6 +813,28 @@ final class IslandWindowController: NSWindowController {
         let raw = event.modifierFlags.intersection([.command, .control, .option, .shift])
         let cmd = raw == .command
 
+        // Standard text-editing shortcuts inside nonactivatingPanel (menu key equivalents
+        // do not route while another app is active, so forward directly to the field editor).
+        if cmd, let editor = islandPanel.firstResponder as? NSText {
+            switch event.keyCode {
+            case 9: editor.paste(nil); return true       // ⌘V
+            case 8: editor.copy(nil); return true        // ⌘C
+            case 7: editor.cut(nil); return true         // ⌘X
+            case 0: editor.selectAll(nil); return true   // ⌘A
+            case 6:                                      // ⌘Z
+                NSApp.sendAction(Selector(("undo:")), to: editor, from: nil)
+                return true
+            default: break
+            }
+        }
+        // ⌘V while on Files & Shelf pastes copied images/screenshots or Finder files directly into the shelf.
+        if cmd && event.keyCode == 9 && state.view == .upload {
+            if FileShelfStore.shared.pasteFromClipboard() {
+                SoundEngine.shared.play("approve")
+            }
+            return true
+        }
+
         // ⌘→ — next pill
         if cmd && event.keyCode == 124 { cyclePill(by: +1); return true }
         // ⌘← — previous pill
@@ -1002,6 +1034,15 @@ final class IslandWindowController: NSWindowController {
                 guard self.wasInIsland else { return }
                 self.fsm.userInteracted()
                 self.pendingIslandClick = true
+                #if !APPSTORE
+                if self.state.mode == .expanded && (self.state.view == .prompt || self.state.view == .launch || self.state.view == .totp || self.state.view == .clips || self.state.view == .devTools || self.state.view == .passwords || self.state.view == .phone || self.state.view == .upload) {
+                    self.islandPanel.makeKey()
+                }
+                #else
+                if self.state.mode == .expanded && (self.state.view == .prompt || self.state.view == .launch || self.state.view == .upload) {
+                    self.islandPanel.makeKey()
+                }
+                #endif
                 self.hoverTimer?.cancel()
                 self.botHoverTimer?.cancel()
                 self.botHovering = false
@@ -2241,6 +2282,7 @@ enum MailLayout {
 
 // MARK: - islandSize (takes real notch dimensions)
 
+@MainActor
 func islandSize(mode: IslandMode, view: IslandView,
                 progress: Double = 0,
                 nw: CGFloat = IslandConst.notchWidth,
@@ -2249,13 +2291,25 @@ func islandSize(mode: IslandMode, view: IslandView,
     switch mode {
     // In a corner, resting or compact: a square tile with Mochi alone.
     case .hidden:   return corner ? (IslandPlacement.tile, IslandPlacement.tile) : (nw, nh)
-    case .compact:  return corner ? (IslandPlacement.tile, IslandPlacement.tile) : (nw + 160, nh)
+    case .compact:
+        if corner { return (IslandPlacement.tile, IslandPlacement.tile) }
+        #if !APPSTORE
+        let extra: CGFloat = AppState.shared.activeIntegrations.contains(PillCatalog.systemMonitorPillId) ? 328 : 160
+        #else
+        let extra: CGFloat = 160
+        #endif
+        return (nw + extra, nh)
     case .expanded:
+        if AppState.shared.islandEnlarged {
+            let frame = IslandWindowController.currentScreen?.visibleFrame
+            return (min(900, max(1, (frame?.width ?? 980) - 2 * IslandPlacement.margin)),
+                    min(500, max(1, (frame?.height ?? 560) - 2 * IslandPlacement.margin)))
+        }
         if corner && view == .overview {
             let s = MailLayout.detailHeight != nil ? IslandPlacement.homeReadingSize : IslandPlacement.homeSize
             return (s.width, s.height)
         }
-        let layout = IslandConst.viewLayouts[view]!
+        let layout = IslandConst.viewLayouts[view] ?? ViewLayout(height: 160, botX: 68, botY: nil, botDiameter: 58, agentMode: .none)
         if view == .question, let h = QuestionLayout.height {
             return (IslandConst.expandedWidth, h)
         }

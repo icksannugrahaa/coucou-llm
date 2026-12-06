@@ -6,6 +6,14 @@ struct SettingsView: View {
     @ObservedObject private var state = AppState.shared
     @ObservedObject private var demoEngine = DemoEngine.shared
     @State private var apiKey: String = KeychainStore.shared.get("anthropic-api-key") ?? ""
+    #if !APPSTORE
+    @AppStorage(AnthropicSource.defaultsKey) private var anthropicSource: String = AnthropicSource.apiKey.rawValue
+    @State private var endpointURL: String   = AnthropicCustomEndpoint.baseURL
+    @State private var endpointToken: String = AnthropicCustomEndpoint.token ?? ""
+    @State private var endpointModel: String = AnthropicCustomEndpoint.model
+    @State private var endpointModels: [(id: String, label: String)] = []
+    @State private var savingEndpoint = false
+    #endif
 
     // Claude model — dynamic list fetched from the API, static fallback if unavailable
     private static let fallbackModels: [(id: String, label: String)] = [
@@ -99,6 +107,10 @@ struct SettingsView: View {
     @State private var lmstudioURL:  String = AppState.shared.lmstudioServerURL
     @State private var connectingOllama:    Bool = false
     @State private var connectingLMStudio:  Bool = false
+    // Custom OpenAI-compatible endpoint
+    @State private var customURL: String = AppState.shared.customServerURL
+    @State private var customKey: String = KeychainStore.shared.get(ChatProvider.custom.keychainKey) ?? ""
+    @State private var connectingCustom: Bool = false
 
     // Integration keys
     @State private var resendKey: String    = KeychainStore.shared.get("resend-api-key")  ?? ""
@@ -258,23 +270,8 @@ struct SettingsView: View {
             #if !APPSTORE
             state.refreshPlanRelayState()
             #endif
-            guard fetchedModels.isEmpty,
-                  let key = KeychainStore.shared.get("anthropic-api-key"), !key.isEmpty else { return }
-            Task {
-                let models = await ClaudeService.fetchModels(apiKey: key)
-                guard !models.isEmpty else { return }
-                await MainActor.run {
-                    fetchedModels = models
-                    let m = state.claudeModel
-                    if models.contains(where: { $0.id == m }) {
-                        modelChoice = m
-                        customModel = ""
-                    } else if modelChoice != Self.customModelTag {
-                        modelChoice = Self.customModelTag
-                        customModel = m
-                    }
-                }
-            }
+            guard fetchedModels.isEmpty else { return }
+            loadAnthropicModels()
         }
     }
 
@@ -1166,6 +1163,95 @@ struct SettingsView: View {
         #endif
     }
 
+    /// Claude's model list, from the API key's account or Claude Code's endpoint.
+    private func loadAnthropicModels() {
+        guard let connection = AnthropicConnection.current() else { return }
+        Task {
+            let models = await ClaudeService.fetchModels(connection: connection)
+            guard !models.isEmpty else { return }
+            await MainActor.run {
+                if usesCustomEndpoint { endpointModels = models; return }
+                fetchedModels = models
+                let m = state.claudeModel
+                if models.contains(where: { $0.id == m }) {
+                    modelChoice = m
+                    customModel = ""
+                } else if modelChoice != Self.customModelTag {
+                    modelChoice = Self.customModelTag
+                    customModel = m
+                }
+            }
+        }
+    }
+
+    private var usesCustomEndpoint: Bool {
+        #if APPSTORE
+        return false
+        #else
+        return anthropicSource == AnthropicSource.customEndpoint.rawValue
+        #endif
+    }
+
+    /// A custom endpoint speaking the Anthropic API (the kind Claude Code reaches with
+    /// ANTHROPIC_BASE_URL + ANTHROPIC_AUTH_TOKEN). The token goes to the Keychain.
+    @ViewBuilder private var customEndpointFields: some View {
+        TextField("Base URL (https://gateway.example.com)", text: $endpointURL)
+            .textFieldStyle(.roundedBorder)
+        SecureField("Auth token", text: $endpointToken)
+            .textFieldStyle(.roundedBorder)
+        if endpointModels.isEmpty {
+            TextField("Model (e.g. claude-sonnet-4-6, or the gateway's own name)", text: $endpointModel)
+                .textFieldStyle(.roundedBorder)
+        } else {
+            Picker(String(localized: "chat.model"), selection: $endpointModel) {
+                ForEach(endpointModels, id: \.id) { m in Text(m.label).tag(m.id) }
+                if !endpointModels.contains(where: { $0.id == endpointModel }) {
+                    Text(verbatim: endpointModel.isEmpty ? "—" : endpointModel).tag(endpointModel)
+                }
+            }
+            .onChange(of: endpointModel) { _, value in AnthropicCustomEndpoint.model = value }
+        }
+        Button(savingEndpoint ? String(localized: "chat.connecting") : String(localized: "Save")) {
+            saveCustomEndpoint()
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(savingEndpoint || endpointURL.trimmingCharacters(in: .whitespaces).isEmpty || endpointToken.isEmpty)
+        Text("Every Claude call of Coucou (chat, voice, Flow, Notetaker) goes to this endpoint with this model. Leave the model empty to send Claude's own model names.")
+            .font(.system(size: 11))
+            .foregroundColor(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func saveCustomEndpoint() {
+        let base = AnthropicCustomEndpoint.normalised(endpointURL)
+        guard base.hasPrefix("http://") || base.hasPrefix("https://") else {
+            statusMessage = String(localized: "status.local.url-invalid")
+            return
+        }
+        AnthropicCustomEndpoint.baseURL = base
+        AnthropicCustomEndpoint.model = endpointModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        KeychainStore.shared.set(AnthropicCustomEndpoint.tokenKey, value: endpointToken)
+        endpointURL = base
+        state.fetchedProviderModels[.anthropic] = nil
+        guard let connection = AnthropicConnection.current() else { return }
+        savingEndpoint = true
+        Task {
+            // The model list is optional: many gateways don't serve /v1/models.
+            let models = await ClaudeService.fetchModels(connection: connection)
+            await MainActor.run {
+                savingEndpoint = false
+                endpointModels = models
+                if endpointModel.isEmpty, let first = models.first {
+                    endpointModel = first.id
+                    AnthropicCustomEndpoint.model = first.id
+                }
+                statusMessage = models.isEmpty
+                    ? "✓ Endpoint saved."
+                    : "✓ Endpoint saved · \(models.count) models."
+            }
+        }
+    }
+
     // MARK: - Chat section
 
     #if !APPSTORE
@@ -1237,42 +1323,84 @@ struct SettingsView: View {
         .onReceive(NotificationCenter.default.publisher(for: CLILocator.changed)) { _ in cliScan += 1 }
         #endif
 
-        GroupBox(String(localized: "chat.anthropic-api.title")) {
-            VStack(alignment: .leading, spacing: 8) {
-                SecureField(String(localized: "chat.api-key.claude"), text: $apiKey)
-                    .textFieldStyle(.roundedBorder)
-                Button(String(localized: "Save")) {
-                    KeychainStore.shared.set("anthropic-api-key", value: apiKey)
-                    statusMessage = String(localized: "status.key-saved")
-                }
-                .buttonStyle(.borderedProminent)
-
-
-                Divider().padding(.vertical, 2)
-
-                Picker(String(localized: "chat.model"), selection: $modelChoice) {
-                    ForEach(displayModels, id: \.id) { preset in
-                        Text(preset.label).tag(preset.id)
-                    }
-                    Text(String(localized: "chat.model.custom")).tag(Self.customModelTag)
-                }
-                .onChange(of: modelChoice) { _, choice in
-                    if choice != Self.customModelTag {
-                        state.claudeModel = choice
-                    } else {
-                        applyCustomModel(customModel)
+        GroupBox("Main AI") {
+            VStack(alignment: .leading, spacing: 6) {
+                Picker("Provider", selection: Binding(
+                    get: { state.chatProvider },
+                    set: { provider in
+                        state.chatProvider = provider
+                        state.fetchModelsIfNeeded(for: provider)
+                    })) {
+                    ForEach(state.availableChatProviders, id: \.self) { provider in
+                        let model = state.chatModel(for: provider)
+                        Text(verbatim: model.isEmpty ? provider.displayName : "\(provider.displayName) · \(model)")
+                            .tag(provider)
                     }
                 }
-
-                if modelChoice == Self.customModelTag {
-                    TextField(String(localized: "chat.model.custom-id"), text: $customModel)
-                        .textFieldStyle(.roundedBorder)
-                        .onChange(of: customModel) { _, value in applyCustomModel(value) }
-                }
-
-                Text(String(localized: "chat.model.description"))
+                Text("Used by the notch chat. Set up each provider below; the model is chosen in its own box or above the chat box.")
                     .font(.system(size: 11))
                     .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(6)
+        }
+
+        GroupBox(String(localized: "chat.anthropic-api.title")) {
+            VStack(alignment: .leading, spacing: 8) {
+                #if !APPSTORE
+                Picker("Connection", selection: $anthropicSource) {
+                    Text("API key").tag(AnthropicSource.apiKey.rawValue)
+                    Text("Custom endpoint").tag(AnthropicSource.customEndpoint.rawValue)
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: anthropicSource) { _, _ in
+                    // Another endpoint: its own model list.
+                    fetchedModels = []
+                    state.fetchedProviderModels[.anthropic] = nil
+                    state.providerModelFetchError[.anthropic] = nil
+                    loadAnthropicModels()
+                }
+                #endif
+
+                if usesCustomEndpoint {
+                    customEndpointFields
+                } else {
+                    SecureField(String(localized: "chat.api-key.claude"), text: $apiKey)
+                        .textFieldStyle(.roundedBorder)
+                    Button(String(localized: "Save")) {
+                        KeychainStore.shared.set("anthropic-api-key", value: apiKey)
+                        statusMessage = String(localized: "status.key-saved")
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+
+                if !usesCustomEndpoint {
+                    Divider().padding(.vertical, 2)
+
+                    Picker(String(localized: "chat.model"), selection: $modelChoice) {
+                        ForEach(displayModels, id: \.id) { preset in
+                            Text(preset.label).tag(preset.id)
+                        }
+                        Text(String(localized: "chat.model.custom")).tag(Self.customModelTag)
+                    }
+                    .onChange(of: modelChoice) { _, choice in
+                        if choice != Self.customModelTag {
+                            state.claudeModel = choice
+                        } else {
+                            applyCustomModel(customModel)
+                        }
+                    }
+
+                    if modelChoice == Self.customModelTag {
+                        TextField(String(localized: "chat.model.custom-id"), text: $customModel)
+                            .textFieldStyle(.roundedBorder)
+                            .onChange(of: customModel) { _, value in applyCustomModel(value) }
+                    }
+
+                    Text(String(localized: "chat.model.description"))
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                }
             }
             .padding(6)
         }
@@ -1433,6 +1561,75 @@ struct SettingsView: View {
             .padding(.vertical, 4)
         }
             .settingsAnchor("chat.local")
+
+        GroupBox("OpenAI-compatible endpoint") {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Circle().fill(Color(hex: ChatProvider.custom.accentHex)).frame(width: 8, height: 8)
+                    Text("Any OpenAI-compatible API").font(.system(size: 12, weight: .semibold))
+                    if !state.customServerURL.isEmpty {
+                        Text(String(localized: "Connected"))
+                            .font(.system(size: 10))
+                            .foregroundColor(Color(hex: "#22C55E"))
+                    }
+                }
+                Text("OpenRouter, Groq, Together, Mistral, vLLM, LiteLLM… Enter the base URL (usually ending in /v1). The key is optional and stored in the Keychain.")
+                    .font(.system(size: 12))
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if state.customServerURL.isEmpty {
+                    TextField("https://api.example.com/v1", text: $customURL)
+                        .textFieldStyle(.roundedBorder)
+                    SecureField("API key (optional)", text: $customKey)
+                        .textFieldStyle(.roundedBorder)
+                    Button(connectingCustom ? String(localized: "chat.connecting") : String(localized: "chat.connect")) {
+                        Task { await connectCustom() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(connectingCustom || customURL.trimmingCharacters(in: .whitespaces).isEmpty)
+                } else {
+                    Text(state.customServerURL)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundColor(.secondary)
+
+                    if let models = state.fetchedProviderModels[.custom], !models.isEmpty {
+                        Picker("Model", selection: $state.customChatModel) {
+                            ForEach(models, id: \.id) { model in
+                                Text(model.label).tag(model.id)
+                            }
+                        }
+                    } else if state.loadingProviderModels.contains(.custom) {
+                        Text("Loading models…")
+                            .font(.system(size: 11))
+                            .foregroundColor(.secondary)
+                    } else if let error = state.providerModelFetchError[.custom] {
+                        Text(error)
+                            .font(.system(size: 11))
+                            .foregroundColor(.secondary)
+                    }
+
+                    HStack(spacing: 8) {
+                        Button(String(localized: "chat.disconnect")) {
+                            state.customServerURL = ""
+                            state.customChatModel = ""
+                            customURL = ""
+                            customKey = ""
+                            KeychainStore.shared.remove(ChatProvider.custom.keychainKey)
+                            state.fetchedProviderModels[.custom] = nil
+                            state.providerModelFetchError[.custom] = nil
+                            if state.chatProvider == .custom { state.chatProvider = .anthropic }
+                            statusMessage = "Endpoint disconnected."
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+            }
+            .padding(.vertical, 4)
+            .onAppear {
+                if !state.customServerURL.isEmpty { state.fetchModelsIfNeeded(for: .custom) }
+            }
+        }
     }
 
     // MARK: - Integrations section
@@ -1621,7 +1818,7 @@ struct SettingsView: View {
     @AppStorage("voicePitchFemale")    private var pitchFemale: Double = VoiceSettings.defaultPitchFemale
     @AppStorage("voicePitchMale")      private var pitchMale: Double = VoiceSettings.defaultPitchMale
     @AppStorage(VoiceSettings.rateKey) private var speechRate: Double = VoiceSettings.defaultRate
-    @State private var webKeySaved: Bool = !(KeychainStore.shared.get("anthropic-api-key") ?? "").isEmpty
+    @State private var webKeySaved: Bool = AnthropicConnection.isConfigured
     @State private var elevenKeyDraft: String = ""
     @State private var elevenKeySaved: Bool = KeychainStore.shared.get(ElevenLabsTTS.keyName) != nil
 
@@ -1652,7 +1849,7 @@ struct SettingsView: View {
                         .foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .onAppear { webKeySaved = !(KeychainStore.shared.get("anthropic-api-key") ?? "").isEmpty }
+                .onAppear { webKeySaved = AnthropicConnection.isConfigured }
 
                 if voiceEngine.recognizerUnavailable {
                     HStack(spacing: 6) {
@@ -2009,6 +2206,37 @@ struct SettingsView: View {
             statusMessage = String(localized: "status.local.connected \(models.count)")
         case .failure:
             statusMessage = String(format: String(localized: "status.local.unreachable %1$@ %2$@"), name, normalised)
+        }
+    }
+
+    /// Checks the endpoint by listing its models; saves the URL and key only when that works.
+    private func connectCustom() async {
+        let normalised = ClaudeService.normaliseCompatibleURL(customURL)
+        guard normalised.hasPrefix("http://") || normalised.hasPrefix("https://") else {
+            statusMessage = String(localized: "status.local.url-invalid")
+            return
+        }
+        let key = customKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        connectingCustom = true
+        statusMessage = ""
+        let result = await ClaudeService.fetchCompatibleModels(baseURL: normalised, apiKey: key)
+        connectingCustom = false
+        switch result {
+        case .success(let models) where models.isEmpty:
+            statusMessage = "This endpoint returned no models."
+        case .success(let models):
+            if key.isEmpty { KeychainStore.shared.remove(ChatProvider.custom.keychainKey) }
+            else           { KeychainStore.shared.set(ChatProvider.custom.keychainKey, value: key) }
+            state.fetchedProviderModels[.custom] = models
+            state.providerModelFetchError[.custom] = nil
+            if !models.contains(where: { $0.id == state.customChatModel }) {
+                state.customChatModel = models.first!.id
+            }
+            state.customServerURL = normalised
+            customURL = normalised
+            statusMessage = String(localized: "status.local.connected \(models.count)")
+        case .failure(let error):
+            statusMessage = "❌ \(error.message)"
         }
     }
 
@@ -2500,9 +2728,12 @@ struct SettingsView: View {
                     let url = provider == .ollama ? state.ollamaServerURL : state.lmstudioServerURL
                     if url.isEmpty { return String(localized: "Not connected") }
                 } else {
-                    let keyId = def.id == "ai_anthropic" ? "anthropic-api-key"
-                               : def.id == "ai_google"    ? "google-api-key" : "openai-api-key"
-                    if KeychainStore.shared.get(keyId) == nil { return String(localized: "Key not configured") }
+                    if def.id == "ai_anthropic" {
+                        if !AnthropicConnection.isConfigured { return String(localized: "Key not configured") }
+                    } else {
+                        let keyId = def.id == "ai_google" ? "google-api-key" : "openai-api-key"
+                        if KeychainStore.shared.get(keyId) == nil { return String(localized: "Key not configured") }
+                    }
                 }
             }
             return nil
