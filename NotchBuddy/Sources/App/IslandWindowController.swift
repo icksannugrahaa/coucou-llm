@@ -217,7 +217,7 @@ final class IslandWindowController: NSWindowController {
             .sink { [weak self] newView in
                 guard let self else { return }
                 #if !APPSTORE
-                let needsKey = newView == .prompt || newView == .launch || newView == .totp || newView == .clips || newView == .devTools || newView == .passwords || newView == .upload
+                let needsKey = newView == .prompt || newView == .launch || newView == .totp || newView == .clips || newView == .devTools || newView == .passwords || newView == .phone || newView == .upload
                 #else
                 let needsKey = newView == .prompt || newView == .launch || newView == .upload
                 #endif
@@ -369,7 +369,7 @@ final class IslandWindowController: NSWindowController {
         // An approval, or an email prepared by voice, stays open until I click.
         #if !APPSTORE
         fsm.isAutoCollapseSuspended = {
-            AppState.shared.mode == .expanded && (AppState.shared.view == .cleanStorage || AppState.shared.view == .clips || AppState.shared.view == .totp || AppState.shared.view == .devTools || AppState.shared.view == .passwords || AppState.shared.view == .upload || AppState.shared.view == .mainMenu)
+            AppState.shared.mode == .expanded && (AppState.shared.view == .cleanStorage || AppState.shared.view == .clips || AppState.shared.view == .totp || AppState.shared.view == .devTools || AppState.shared.view == .passwords || AppState.shared.view == .phone || AppState.shared.view == .upload || AppState.shared.view == .mainMenu)
         }
         // A WhatsApp reply being typed holds the island open, like a voice mail draft.
         fsm.isHeldOpen = { AppState.shared.pendingApproval != nil || AppState.shared.voiceMailDraft != nil
@@ -544,7 +544,7 @@ final class IslandWindowController: NSWindowController {
             }
             fsm.mouseEntered()
         }
-        if !inIsland && previouslyInIsland {
+        if !inIsland && previouslyInIsland && !FileShelfDragNSView.isDraggingOut {
             fsm.mouseLeft()
         }
 
@@ -1035,7 +1035,7 @@ final class IslandWindowController: NSWindowController {
                 self.fsm.userInteracted()
                 self.pendingIslandClick = true
                 #if !APPSTORE
-                if self.state.mode == .expanded && (self.state.view == .prompt || self.state.view == .launch || self.state.view == .totp || self.state.view == .clips || self.state.view == .devTools || self.state.view == .passwords || self.state.view == .upload) {
+                if self.state.mode == .expanded && (self.state.view == .prompt || self.state.view == .launch || self.state.view == .totp || self.state.view == .clips || self.state.view == .devTools || self.state.view == .passwords || self.state.view == .phone || self.state.view == .upload) {
                     self.islandPanel.makeKey()
                 }
                 #else

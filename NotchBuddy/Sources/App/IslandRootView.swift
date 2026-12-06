@@ -39,7 +39,7 @@ struct CornerBot: View {
     @ObservedObject var state: AppState
 
     #if !APPSTORE
-    private var isSystemMonitorView: Bool { state.mode == .expanded && (state.view == .systemMonitor || state.view == .cleanStorage || state.view == .clips || state.view == .totp || state.view == .devTools || state.view == .passwords || state.view == .upload || state.view == .mainMenu) }
+    private var isSystemMonitorView: Bool { state.mode == .expanded && (state.view == .systemMonitor || state.view == .cleanStorage || state.view == .clips || state.view == .totp || state.view == .devTools || state.view == .passwords || state.view == .phone || state.view == .upload || state.view == .mainMenu) }
     #else
     private var isSystemMonitorView: Bool { state.mode == .expanded && (state.view == .upload || state.view == .mainMenu) }
     #endif
@@ -105,7 +105,7 @@ struct IslandContainer: View {
     }
 
     #if !APPSTORE
-    private var isSystemMonitorView: Bool { state.mode == .expanded && (state.view == .systemMonitor || state.view == .cleanStorage || state.view == .clips || state.view == .totp || state.view == .devTools || state.view == .passwords || state.view == .upload || state.view == .mainMenu) }
+    private var isSystemMonitorView: Bool { state.mode == .expanded && (state.view == .systemMonitor || state.view == .cleanStorage || state.view == .clips || state.view == .totp || state.view == .devTools || state.view == .passwords || state.view == .phone || state.view == .upload || state.view == .mainMenu) }
     #else
     private var isSystemMonitorView: Bool { state.mode == .expanded && (state.view == .upload || state.view == .mainMenu) }
     #endif
@@ -691,7 +691,7 @@ struct IslandContentView: View {
                     // chat (prompt) is always flexible; mail is flexible only when active so
                     // it doesn't push the ZStack taller when inactive.
                     #if !APPSTORE
-                    let isMonitorTall = (v == .systemMonitor || v == .cleanStorage || v == .clips || v == .totp || v == .devTools || v == .passwords || v == .upload || v == .mainMenu) && active
+                    let isMonitorTall = (v == .systemMonitor || v == .cleanStorage || v == .clips || v == .totp || v == .devTools || v == .passwords || v == .phone || v == .upload || v == .mainMenu) && active
                     #else
                     let isMonitorTall = (v == .upload || v == .mainMenu) && active
                     #endif
@@ -866,6 +866,12 @@ struct IslandHeader: View {
             TabButton(icon: "key.fill", view: .passwords, state: state)
                 .help("Passwords")
                 .accessibilityLabel("Passwords")
+            #endif
+        case .phone:
+            #if !APPSTORE
+            TabButton(icon: "iphone", view: .phone, state: state)
+                .help("Android Phone")
+                .accessibilityLabel("Android Phone")
             #endif
         case .launch:
             #if !APPSTORE

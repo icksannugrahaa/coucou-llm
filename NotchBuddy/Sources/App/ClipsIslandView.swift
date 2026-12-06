@@ -18,6 +18,7 @@ struct ClipsIslandView: View {
 
     @ObservedObject var state: AppState
     @ObservedObject private var keeper = ClipKeeper.shared
+    @ObservedObject private var phone = PhoneBridgeStore.shared
     @State private var activeTab: Tab = .recent
     @State private var query = ""
     @State private var copiedId: UUID? = nil
@@ -49,6 +50,23 @@ struct ClipsIslandView: View {
                 .frame(width: 175)
 
                 Spacer(minLength: 4)
+
+                if phone.canSyncClipboard {
+                    Button {
+                        keeper.syncSnapshotToPhone()
+                    } label: {
+                        Label(phone.primaryDeviceName, systemImage: "iphone")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(Color(hex: "#34D399"))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(Color(hex: "#34D399").opacity(0.14))
+                            .clipShape(Capsule())
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Synced over LAN with \(phone.primaryDeviceName) — click to sync existing copies now")
+                }
 
                 recentRetentionMenu
 

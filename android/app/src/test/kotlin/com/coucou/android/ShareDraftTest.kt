@@ -89,13 +89,18 @@ class ShareDraftTest {
     private val activity = File(main + "app/ShareActivity.kt").readText()
     private val manifest = File("src/main/AndroidManifest.xml").readText()
 
-    @Test fun theShareTargetTakesPlainTextOnly() {
+    @Test fun theShareTargetHandlesPlainTextAndFilesSafely() {
         val block = manifest.substringAfter("""android:name=".app.ShareActivity"""").substringBefore("</activity>")
         assertTrue(block.contains("""android:exported="true""""))
-        assertEquals(listOf("android.intent.action.SEND"), Regex("""<action android:name="([^"]+)"""").findAll(block).map { it.groupValues[1] }.toList())
-        assertEquals(listOf("text/plain"), Regex("""android:mimeType="([^"]+)"""").findAll(block).map { it.groupValues[1] }.toList())
-        assertFalse(block.contains("SEND_MULTIPLE"))
-        assertFalse(manifest.contains("EXTRA_STREAM") || activity.contains("EXTRA_STREAM") || activity.contains("ClipData") || activity.contains("getParcelable"))
+        assertEquals(
+            listOf("android.intent.action.SEND", "android.intent.action.SEND", "android.intent.action.SEND_MULTIPLE"),
+            Regex("""<action android:name="([^"]+)"""").findAll(block).map { it.groupValues[1] }.toList(),
+        )
+        assertEquals(
+            listOf("text/plain", "*/*", "*/*"),
+            Regex("""<data android:mimeType="([^"]+)"""").findAll(block).map { it.groupValues[1] }.toList(),
+        )
+        assertTrue(activity.contains("model.syncHub.sendUriToMac(uri)"))
     }
 
     @Test fun theShareTargetNeverSendsAndNeverTrustsTheExtra() {

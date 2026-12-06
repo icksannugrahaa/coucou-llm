@@ -83,6 +83,7 @@ class PendingLaunchTest {
         assertEquals(setOf(
                 ".MainActivity", ".app.GlanceWidget", ".app.GlanceTile", ".app.SoloWidget", ".app.ListWidget", ".app.MochiBigWidget",
                 ".app.StatusPillWidget", ".app.WaitingAlertWidget", ".app.UsageRingWidget", ".app.TodayWidget", ".app.MoodWidget", ".app.TeamWidget", ".app.TeamConfigActivity", ".app.ShareActivity",
+                ".sync.CoucouNotificationListener", ".sync.PhoneControlService", ".sync.SendClipboardTileService", ".sync.CopyToMacTextActivity",
             ), exported)
     }
 
@@ -178,6 +179,18 @@ class PendingLaunchTest {
         for (bad in listOf("EXTRA_SCREEN", "getStringExtra", "getExtras", "intent.extras", "hasExtra")) assertFalse("MainActivity reads $bad", src.contains(bad))
         val callers = File(main).walkTopDown().filter { it.extension == "kt" }
             .filter { it.readText().contains("launch.requestScreen(") }.map { it.name }.toList()
+        assertEquals(listOf("LaunchActivity.kt"), callers)
+    }
+
+    @Test fun syncActionSlotIsIsolatedAndOnlySetByLaunchActivity() {
+        launch.requestSyncAction(PendingLaunch.SyncAction.PICK_FILE)
+        assertEquals(PendingLaunch.SyncAction.PICK_FILE, launch.takeSyncAction())
+        assertNull("only once", launch.takeSyncAction())
+        launch.requestSyncAction(PendingLaunch.SyncAction.OPEN_HUB)
+        now += PendingLaunch.TTL_MS + 1
+        assertNull("stale sync action dropped", launch.takeSyncAction())
+        val callers = File(main).walkTopDown().filter { it.extension == "kt" }
+            .filter { it.readText().contains("launch.requestSyncAction(") }.map { it.name }.toList()
         assertEquals(listOf("LaunchActivity.kt"), callers)
     }
 }

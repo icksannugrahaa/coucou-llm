@@ -34,6 +34,10 @@ struct AndroidLinkSettingsBox: View {
     @AppStorage(AndroidLinkDefaultsFeatures.detailsKey) private var details = false
     @AppStorage(AndroidLinkDefaultsFeatures.answersKey) private var answers = false
     @AppStorage(AndroidLinkDefaultsFeatures.usageKey) private var usage = false
+    @AppStorage(AndroidLinkDefaultsFeatures.clipboardKey) private var clipboard = true
+    @AppStorage(AndroidLinkDefaultsFeatures.filesKey) private var files = true
+    @AppStorage(AndroidLinkDefaultsFeatures.notificationsKey) private var notifications = true
+    @AppStorage(AndroidLinkDefaultsFeatures.screenKey) private var screen = true
     @State private var showCode = false
     @State private var pairing: String?
 
@@ -69,6 +73,23 @@ struct AndroidLinkSettingsBox: View {
                     .disabled(!enabled)
                     .onChange(of: usage) { _, _ in link.switchesChanged() }
                 note(String(localized: "android.link.usage.description"))
+                Divider().padding(.vertical, 2)
+                Toggle("Cross-device Copies (Clipboard sync)", isOn: $clipboard)
+                    .disabled(!enabled)
+                    .onChange(of: clipboard) { _, _ in link.switchesChanged() }
+                note("Sync copied & pinned text between this Mac and your paired Android phone on the same Wi-Fi.")
+                Toggle("Cross-device File Sharing (Files & Shelf)", isOn: $files)
+                    .disabled(!enabled)
+                    .onChange(of: files) { _, _ in link.switchesChanged() }
+                note("Send files between Mac Files & Shelf and Android over encrypted LAN.")
+                Toggle("Notification Mirroring", isOn: $notifications)
+                    .disabled(!enabled)
+                    .onChange(of: notifications) { _, _ in link.switchesChanged() }
+                note("Show selected Android app notifications on this Mac (with reply/dismiss) and forward Mac alerts to Android.")
+                Toggle("Phone Screen Monitor & Remote Control", isOn: $screen)
+                    .disabled(!enabled)
+                    .onChange(of: screen) { _, _ in link.switchesChanged() }
+                note("Stream your Android screen to Mac and control it with Mac mouse & keyboard.")
             }
             .padding(6)
         }

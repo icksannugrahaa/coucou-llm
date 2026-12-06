@@ -29,6 +29,7 @@ enum HeaderMenuItem: String, CaseIterable, Identifiable, Codable, Sendable {
     case totp
     case devTools
     case passwords
+    case phone
     case launch
     case claudePlan
     case upload
@@ -42,7 +43,7 @@ enum HeaderMenuItem: String, CaseIterable, Identifiable, Codable, Sendable {
         switch self {
         case .overview, .prompt, .systemMonitor, .cleanStorage, .clips, .totp, .devTools, .launch:
             return .left
-        case .passwords, .claudePlan, .upload, .settings, .sound, .enlarge:
+        case .passwords, .phone, .claudePlan, .upload, .settings, .sound, .enlarge:
             return .right
         }
     }
@@ -57,6 +58,7 @@ enum HeaderMenuItem: String, CaseIterable, Identifiable, Codable, Sendable {
         case .totp: "2FA / TOTP"
         case .devTools: "Dev Tools"
         case .passwords: "Passwords"
+        case .phone: "Android Phone"
         case .launch: "Launch Session"
         case .claudePlan: "Claude / Codex"
         case .upload: "Files & Shelf"
@@ -76,6 +78,7 @@ enum HeaderMenuItem: String, CaseIterable, Identifiable, Codable, Sendable {
         case .totp: "Live 30s 2FA codes"
         case .devTools: "JSON, Timestamp & Color"
         case .passwords: "Generator & Keychain vault"
+        case .phone: "Notifications & Screen mirror"
         case .launch: "New Claude Code session"
         case .claudePlan: "Usage plan pill"
         case .upload: "Shelf, paste, drag & upload"
@@ -95,6 +98,7 @@ enum HeaderMenuItem: String, CaseIterable, Identifiable, Codable, Sendable {
         case .totp: "lock.shield"
         case .devTools: "wrench.and.screwdriver"
         case .passwords: "key.fill"
+        case .phone: "iphone"
         case .launch: "terminal"
         case .claudePlan: "sparkles"
         case .upload: "tray.and.arrow.down"
@@ -117,9 +121,10 @@ enum HeaderMenuItem: String, CaseIterable, Identifiable, Codable, Sendable {
         case .totp: return .totp
         case .devTools: return .devTools
         case .passwords: return .passwords
+        case .phone: return .phone
         case .launch: return .launch
         #else
-        case .systemMonitor, .cleanStorage, .clips, .totp, .devTools, .passwords, .launch: return nil
+        case .systemMonitor, .cleanStorage, .clips, .totp, .devTools, .passwords, .phone, .launch: return nil
         #endif
         case .claudePlan, .sound, .enlarge: return nil
         }
@@ -136,7 +141,7 @@ enum HeaderMenuItem: String, CaseIterable, Identifiable, Codable, Sendable {
             #else
             return false
             #endif
-        case .cleanStorage, .clips, .totp, .devTools, .passwords, .launch:
+        case .cleanStorage, .clips, .totp, .devTools, .passwords, .phone, .launch:
             #if !APPSTORE
             return true
             #else
@@ -207,6 +212,10 @@ enum HeaderMenuItem: String, CaseIterable, Identifiable, Codable, Sendable {
         case .passwords:
             #if !APPSTORE
             withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { state.view = .passwords }
+            #endif
+        case .phone:
+            #if !APPSTORE
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { state.view = .phone }
             #endif
         case .launch:
             #if !APPSTORE

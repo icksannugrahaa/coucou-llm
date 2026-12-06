@@ -165,7 +165,60 @@ final class ClipKeeper: ObservableObject {
         guard !types.contains(where: skipped.contains), let raw = board.string(forType: .string) else { return nil }
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, text.count <= maxLength else { return nil }
-        return Clip(text: text, date: Date(), app: NSWorkspace.shared.frontmostApplication?.localizedName)
+        return Clip(text: text, date: Date(), app: resolveSourceApp(boardTypes: types))
+    }
+
+    private static let plainOnlyPasteboardTypes: Set<String> = [
+        "public.utf8-plain-text",
+        "NSStringPboardType",
+    ]
+
+    /// Resolves the true source of a macOS pasteboard change:
+    /// - When copying inside a `scrcpy` window, uses the phone's device name (e.g. "Pixel 6 Pro").
+    /// - When `scrcpy` pushes the phone's clipboard in the background while another Mac app
+    ///   (e.g. Google Chrome) happens to be frontmost, detects the plain-text-only write with
+    ///   idle Mac input and attributes it to the mirrored Android device instead of Chrome.
+    private static func resolveSourceApp(boardTypes: [String]) -> String? {
+        let front = NSWorkspace.shared.frontmostApplication
+        let frontName = front?.localizedName
+        let scrcpyDevice = activeScrcpyDeviceName()
+
+        if let frontName, frontName.lowercased() == "scrcpy" {
+            return scrcpyDevice ?? PhoneBridgeStore.shared.primaryDeviceName
+        }
+
+        if let scrcpyDevice,
+           !boardTypes.isEmpty,
+           Set(boardTypes).isSubset(of: plainOnlyPasteboardTypes) {
+            // Only require keyboard idle (no ⌘C/⌘X pressed on Mac) — user may still be clicking/scrolling
+            // in VS Code or Chrome while copying on the phone mirrored via scrcpy.
+            let keyIdle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
+            if keyIdle > 1.2 {
+                return scrcpyDevice
+            }
+        }
+
+        return frontName
+    }
+
+    /// Reads the window title of an active `scrcpy` session across all Spaces (even if minimized).
+    /// Scans every scrcpy window before falling back because SDL2 creates untitled helper windows first.
+    private static func activeScrcpyDeviceName() -> String? {
+        guard let list = CGWindowListCopyWindowInfo(
+            [.optionAll, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[String: Any]] else { return nil }
+        var foundScrcpyProcess = false
+        for win in list {
+            let owner = (win[kCGWindowOwnerName as String] as? String ?? "").lowercased()
+            if owner == "scrcpy" || owner.contains("scrcpy") {
+                foundScrcpyProcess = true
+                let title = (win[kCGWindowName as String] as? String ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !title.isEmpty { return title }
+            }
+        }
+        return foundScrcpyProcess ? PhoneBridgeStore.shared.primaryDeviceName : nil
     }
 
     private func add(_ clip: Clip) {
@@ -173,6 +226,98 @@ final class ClipKeeper: ObservableObject {
         recent.insert(clip, at: 0)
         recent = Self.filteredRecent(recent, retention: recentRetention, now: clip.date, limit: Self.recentLimit)
         saveRecent()
+        AndroidLinkService.shared.sendClipboardSync(
+            id: clip.id.uuidString,
+            text: clip.text,
+            app: clip.app,
+            pinned: false,
+            ts: UInt64(max(0, clip.date.timeIntervalSince1970 * 1000))
+        )
+    }
+
+    /// Pushes existing kept + latest recent copies to the connected Android phone silently (oldest-first so newest lands on top).
+    func syncSnapshotToPhone() {
+        for clip in kept.prefix(25).reversed() {
+            AndroidLinkService.shared.sendClipboardSync(
+                id: clip.id.uuidString,
+                text: clip.text,
+                app: clip.app,
+                pinned: true,
+                ts: UInt64(max(0, clip.date.timeIntervalSince1970 * 1000)),
+                silent: true
+            )
+        }
+        for clip in recent.prefix(20).reversed() {
+            AndroidLinkService.shared.sendClipboardSync(
+                id: clip.id.uuidString,
+                text: clip.text,
+                app: clip.app,
+                pinned: false,
+                ts: UInt64(max(0, clip.date.timeIntervalSince1970 * 1000)),
+                silent: true
+            )
+        }
+    }
+
+    /// Receives a copy pushed from a paired Android device without echoing it back.
+    func receiveRemoteClip(text: String, sourceApp: String, pinned: Bool, date: Date) {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, cleaned.count <= Self.maxLength else { return }
+        let clip = Clip(text: cleaned, date: date, app: sourceApp)
+        if pinned {
+            kept.removeAll { $0.text == cleaned }
+            kept.insert(clip, at: 0)
+            save()
+        } else {
+            recent.removeAll { $0.text == cleaned }
+            recent.insert(clip, at: 0)
+            recent = Self.filteredRecent(recent, retention: recentRetention, now: Date(), limit: Self.recentLimit)
+            saveRecent()
+            // Put fresh phone copies straight onto the Mac clipboard (without looping back into poll())
+            // so ⌘V works immediately even when scrcpy is not running.
+            if abs(Date().timeIntervalSince(date)) < 15 {
+                let board = NSPasteboard.general
+                board.clearContents()
+                board.setString(cleaned, forType: .string)
+                lastCount = board.changeCount
+            }
+        }
+    }
+
+    /// Receives a pin/unpin toggle from a paired Android device without echoing it back.
+    func receiveRemotePin(text: String, pinned: Bool) {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        if pinned {
+            let existing = recent.first(where: { $0.text == cleaned })
+            recent.removeAll { $0.text == cleaned }
+            saveRecent()
+            if !kept.contains(where: { $0.text == cleaned }) {
+                kept.insert(existing ?? Clip(text: cleaned, date: Date(), app: "📱 Android"), at: 0)
+                save()
+            }
+        } else {
+            if let existing = kept.first(where: { $0.text == cleaned }) {
+                kept.removeAll { $0.text == cleaned }
+                save()
+                recent.removeAll { $0.text == cleaned }
+                recent.insert(existing, at: 0)
+                recent = Self.filteredRecent(recent, retention: recentRetention, now: Date(), limit: Self.recentLimit)
+                saveRecent()
+            }
+        }
+    }
+
+    /// Receives a deletion from a paired Android device without echoing it back.
+    func receiveRemoteRemove(text: String) {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        let removedKept = kept.contains(where: { $0.text == cleaned })
+        let removedRecent = recent.contains(where: { $0.text == cleaned })
+        kept.removeAll { $0.text == cleaned }
+        recent.removeAll { $0.text == cleaned }
+        if removedKept { save() }
+        if removedRecent { saveRecent() }
     }
 
     /// Applies the active Recent Save retention window and persists if anything expired.
@@ -219,6 +364,7 @@ final class ClipKeeper: ObservableObject {
         guard !kept.contains(where: { $0.text == clip.text }) else { return }
         kept.insert(clip, at: 0)
         save()
+        AndroidLinkService.shared.sendClipboardPin(id: clip.id.uuidString, text: clip.text, pinned: true)
     }
 
     /// What's on the clipboard now, kept even when the clipboard isn't watched. False when it holds no text.
@@ -238,6 +384,7 @@ final class ClipKeeper: ObservableObject {
         recent.removeAll { $0.id == clip.id }
         if removedKept { save() }
         if removedRecent { saveRecent() }
+        AndroidLinkService.shared.sendClipboardRemove(id: clip.id.uuidString, text: clip.text)
     }
 
     /// Back on the clipboard; not counted as a new copy.

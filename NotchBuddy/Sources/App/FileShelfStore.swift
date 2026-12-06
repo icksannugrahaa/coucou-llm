@@ -275,6 +275,9 @@ final class FileShelfStore: ObservableObject {
 struct FileShelfUploadView: View {
     @ObservedObject var state: AppState
     @ObservedObject private var shelf = FileShelfStore.shared
+    #if !APPSTORE
+    @ObservedObject private var phone = PhoneBridgeStore.shared
+    #endif
     @State private var feedbackTag: String? = nil
     @State private var pasteEmptyNotice = false
 
@@ -348,6 +351,20 @@ struct FileShelfUploadView: View {
                     .font(.system(size: 10))
                     .foregroundStyle(Color(hex: "#FBBF24"))
             }
+            #if !APPSTORE
+            if let tx = phone.activeTransferText {
+                HStack(spacing: 4) {
+                    if let pct = phone.activeTransferProgress {
+                        Text("\(tx) \(Int(pct * 100))%")
+                    } else {
+                        Text(tx)
+                    }
+                }
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(Color(hex: "#34D399"))
+                .lineLimit(1)
+            }
+            #endif
 
             Spacer(minLength: 4)
 
@@ -451,34 +468,58 @@ struct FileShelfUploadView: View {
         let isCopied = feedbackTag == copyTag || feedbackTag == pathTag
 
         return HStack(spacing: 9) {
-            fileThumbnail(for: item)
-                .frame(width: 34, height: 34)
-                .clipShape(RoundedRectangle(cornerRadius: 6))
+            // Left draggable area uses native AppKit NSDraggingSession with NSURL (public.file-url)
+            // so Finder folders, Desktop, and all macOS apps accept drag-out directly.
+            HStack(spacing: 9) {
+                fileThumbnail(for: item)
+                    .frame(width: 34, height: 34)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.name)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color(hex: "#F5F6F8"))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                HStack(spacing: 6) {
-                    Text(item.formattedSize)
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(Color(hex: "#8E939C"))
-                    Text("·")
-                        .foregroundStyle(Color(hex: "#6B7280"))
-                    Text(item.addedAt, style: .relative)
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(Color(hex: "#8E939C"))
-                    Text("· Drag out")
-                        .font(.system(size: 9))
-                        .foregroundStyle(Color(hex: "#6B7280"))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.name)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color(hex: "#F5F6F8"))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    HStack(spacing: 6) {
+                        Text(item.formattedSize)
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .foregroundStyle(Color(hex: "#8E939C"))
+                        Text("·")
+                            .foregroundStyle(Color(hex: "#6B7280"))
+                        Text(item.addedAt, style: .relative)
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(Color(hex: "#8E939C"))
+                        Text("· Drag out")
+                            .font(.system(size: 9))
+                            .foregroundStyle(Color(hex: "#6B7280"))
+                    }
                 }
-            }
 
-            Spacer(minLength: 4)
+                Spacer(minLength: 4)
+            }
+            .contentShape(Rectangle())
+            .overlay(FileShelfDragSourceView(url: item.url, isImage: item.isImage))
 
             // Upload actions (preserves & enhances Coucou's original Upload Files flow!)
+            #if !APPSTORE
+            if phone.canShareFiles {
+                Button {
+                    phone.sendFileToPhone(item.url)
+                } label: {
+                    Label("Phone", systemImage: "iphone.and.arrow.right.inward")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(Color(hex: "#0B0C0E"))
+                        .padding(.horizontal, 7.5)
+                        .padding(.vertical, 4.5)
+                        .background(Color(hex: "#34D399"))
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                }
+                .buttonStyle(.plain)
+                .help("Send to \(phone.primaryDeviceName) over encrypted LAN")
+            }
+            #endif
+
             Button {
                 shelf.uploadToChat(item, state: state)
             } label: {
@@ -568,9 +609,6 @@ struct FileShelfUploadView: View {
                 .stroke(isCopied ? Color(hex: "#34D399").opacity(0.45) : Color.white.opacity(0.08), lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 8))
-        .onDrag {
-            shelf.dragItemProvider(for: item)
-        }
     }
 
     @ViewBuilder
@@ -594,5 +632,117 @@ struct FileShelfUploadView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
             if feedbackTag == tag { feedbackTag = nil }
         }
+    }
+}
+
+// MARK: - Native AppKit File Drag Source (Finder + all macOS apps)
+
+struct FileShelfDragSourceView: NSViewRepresentable {
+    let url: URL
+    let isImage: Bool
+
+    func makeNSView(context: Context) -> FileShelfDragNSView {
+        let view = FileShelfDragNSView(frame: .zero)
+        view.fileURL = url
+        view.isImage = isImage
+        return view
+    }
+
+    func updateNSView(_ nsView: FileShelfDragNSView, context: Context) {
+        nsView.fileURL = url
+        nsView.isImage = isImage
+    }
+}
+
+final class FileShelfDragNSView: NSView, NSDraggingSource {
+    @MainActor static var isDraggingOut: Bool = false
+
+    var fileURL: URL?
+    var isImage: Bool = false
+
+    private var mouseDownPoint: NSPoint?
+    private var didStartDrag = false
+
+    override var isOpaque: Bool { false }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .openHand)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        mouseDownPoint = convert(event.locationInWindow, from: nil)
+        didStartDrag = false
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard !didStartDrag, let url = fileURL, FileManager.default.fileExists(atPath: url.path) else { return }
+        let current = convert(event.locationInWindow, from: nil)
+        if let start = mouseDownPoint {
+            let dx = current.x - start.x
+            let dy = current.y - start.y
+            if hypot(dx, dy) < 3 { return }
+        }
+        didStartDrag = true
+
+        // NSURL conforms to NSPasteboardWriting and writes public.file-url (required by Finder)
+        // along with legacy file types accepted by all macOS apps.
+        let draggingItem = NSDraggingItem(pasteboardWriter: url as NSURL)
+        let preview = dragPreviewImage(for: url)
+        let size = preview.size
+        let origin = NSPoint(x: current.x - size.width / 2, y: current.y - size.height / 2)
+        draggingItem.setDraggingFrame(NSRect(origin: origin, size: size), contents: preview)
+
+        Self.isDraggingOut = true
+        beginDraggingSession(with: [draggingItem], event: event, source: self)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        mouseDownPoint = nil
+        didStartDrag = false
+    }
+
+    func draggingSession(
+        _ session: NSDraggingSession,
+        sourceOperationMaskFor context: NSDraggingContext
+    ) -> NSDragOperation {
+        context == .outsideApplication ? [.copy, .link] : []
+    }
+
+    func draggingSession(
+        _ session: NSDraggingSession,
+        endedAt screenPoint: NSPoint,
+        operation: NSDragOperation
+    ) {
+        Self.isDraggingOut = false
+        mouseDownPoint = nil
+        didStartDrag = false
+    }
+
+    func ignoreModifierKeys(for session: NSDraggingSession) -> Bool { false }
+
+    private func dragPreviewImage(for url: URL) -> NSImage {
+        let target = NSSize(width: 44, height: 44)
+        if isImage, let img = NSImage(contentsOf: url) {
+            let scaled = NSImage(size: target)
+            scaled.lockFocus()
+            NSGraphicsContext.current?.imageInterpolation = .high
+            let aspect = img.size.width / max(img.size.height, 1)
+            let drawRect: NSRect
+            if aspect >= 1 {
+                let h = target.width / aspect
+                drawRect = NSRect(x: 0, y: (target.height - h) / 2, width: target.width, height: h)
+            } else {
+                let w = target.height * aspect
+                drawRect = NSRect(x: (target.width - w) / 2, y: 0, width: w, height: target.height)
+            }
+            img.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 0.95)
+            scaled.unlockFocus()
+            return scaled
+        }
+        let icon = NSWorkspace.shared.icon(forFile: url.path)
+        icon.size = NSSize(width: 40, height: 40)
+        return icon
     }
 }

@@ -15,6 +15,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import android.media.projection.MediaProjectionManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -129,6 +131,7 @@ import com.coucou.android.ui.ChatScreen
 import com.coucou.android.ui.MochiTouch
 import com.coucou.android.ui.HistoryScreen
 import com.coucou.android.ui.SettingsScreen
+import com.coucou.android.ui.SyncHubScreen
 import com.coucou.android.ui.StatusColors
 import com.coucou.android.ui.Gap
 import com.coucou.android.ui.Gutter
@@ -148,6 +151,35 @@ class MainActivity : ComponentActivity() {
     /** The "New Claude Code session" sheet is open. */
     private var launchOpen by mutableStateOf(false)
     private var confirming = false
+    private val screenCaptureLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val data = result.data
+        if (result.resultCode == RESULT_OK && data != null) {
+            val p = model.syncHub.screenRequestParams
+            com.coucou.android.sync.ScreenMirrorService.start(
+                this,
+                result.resultCode,
+                data,
+                maxWidth = p.maxWidth,
+                quality = p.quality,
+                fps = p.fps,
+            )
+            model.message = "Screen Monitor active"
+        } else {
+            model.syncHub.setScreenMirrorState(false, 0, 0, "Screen share cancelled on phone")
+        }
+    }
+
+    private val filePickLauncher = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) {
+            for (u in uris) model.syncHub.sendUriToMac(u)
+            model.message = "Sending ${uris.size} file(s) to Mac Files & Shelf…"
+        }
+    }
+
+    private fun requestScreenShare() {
+        val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager ?: return
+        screenCaptureLauncher.launch(mgr.createScreenCaptureIntent())
+    }
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(com.coucou.android.app.AppLanguage.wrap(newBase))
     }
@@ -190,6 +222,12 @@ class MainActivity : ComponentActivity() {
                                 model, onHistory = { screen = Screen.HISTORY },
                                 onGallery = { screen = Screen.GALLERY }, onWardrobe = { screen = Screen.WARDROBE }, onOverlay = ::setOverlay,
                                 onDiagnostics = { screen = Screen.DIAGNOSTICS }, onLicences = { screen = Screen.LICENCES },
+                                onSyncHub = { screen = Screen.SYNC },
+                            )
+                            Screen.SYNC -> SyncHubScreen(
+                                model = model,
+                                onBack = { screen = Screen.SETTINGS },
+                                onRequestScreenShare = ::requestScreenShare,
                             )
                             Screen.LICENCES -> LicencesScreen(onBack = { screen = Screen.SETTINGS })
                             Screen.WARDROBE -> WardrobeScreen(model, onBack = { screen = Screen.SETTINGS })
@@ -241,8 +279,16 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         model.inForeground = true
+        model.syncHub.refreshControlReady()
         model.refreshOverlayPermission() // maybe granted meanwhile, from this app's switch or Android's settings
         model.refreshBattery() // the battery setting may have been changed in Android's screen
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            model.syncHub.syncClipboardIfChanged()
+        }
     }
 
     override fun onStop() {
@@ -288,6 +334,27 @@ class MainActivity : ComponentActivity() {
         }
         // A tap on a widget button: a screen of the closed list ([LaunchScreen]), even when the app is locked, not connected or not paired.
         model.launch.takeScreen()?.let { screen = it.screen }
+        // A tap on a Sync Hub notification action, routed through non-exported LaunchActivity.
+        model.launch.takeSyncAction()?.let { action ->
+            screen = Screen.SYNC
+            when (action) {
+                com.coucou.android.core.PendingLaunch.SyncAction.OPEN_HUB -> Unit
+                com.coucou.android.core.PendingLaunch.SyncAction.PUSH_CLIP -> window.decorView.post {
+                    if (model.syncHub.pushCurrentClipboardToMac()) {
+                        model.message = "Sent clipboard to Mac Copies."
+                        android.widget.Toast.makeText(this, "Sent clipboard to Mac Copies", android.widget.Toast.LENGTH_SHORT).show()
+                    } else {
+                        model.message = "Clipboard is empty or sensitive."
+                    }
+                }
+                com.coucou.android.core.PendingLaunch.SyncAction.PICK_FILE -> window.decorView.post {
+                    filePickLauncher.launch(arrayOf("*/*"))
+                }
+                com.coucou.android.core.PendingLaunch.SyncAction.START_SCREEN -> window.decorView.post {
+                    requestScreenShare()
+                }
+            }
+        }
         // Text shared to Coucou from another app (ShareActivity, which only keeps cleaned text): it waits in the model for the chat box.
         if (model.shareDraft.pending()) screen = Screen.CHAT
         val launch = model.launch.take() ?: return

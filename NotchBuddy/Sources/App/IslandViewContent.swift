@@ -35,6 +35,7 @@ struct IslandViewContent: View {
         case .totp: TOTPIslandView(state: state)
         case .devTools: DevToolsIslandView(state: state)
         case .passwords: PasswordsIslandView(state: state)
+        case .phone: PhoneIslandView(state: state)
     #endif
         case .listening:
             #if !APPSTORE

@@ -26,6 +26,17 @@ protocol AndroidLinkFeatures: AnyObject, Sendable {
     func details() -> Bool
     func answers() -> Bool
     func usage() -> Bool
+    func clipboard() -> Bool
+    func files() -> Bool
+    func notifications() -> Bool
+    func screen() -> Bool
+}
+
+extension AndroidLinkFeatures {
+    func clipboard() -> Bool { true }
+    func files() -> Bool { true }
+    func notifications() -> Bool { true }
+    func screen() -> Bool { true }
 }
 
 final class AndroidLinkServer: @unchecked Sendable {
@@ -219,7 +230,7 @@ final class AndroidLinkConnection: @unchecked Sendable {
     /// Lines handed to the network and not yet sent. A phone that cannot keep up is dropped rather than waited for.
     private let pendingLock = NSLock()
     private var pending = 0
-    private static let maxPending = 64
+    private static let maxPending = 256
 
     init(nw: NWConnection, ticket: AndroidLinkAdmission.Ticket, server: AndroidLinkServer, queue: DispatchQueue) {
         self.nw = nw
@@ -297,11 +308,11 @@ final class AndroidLinkConnection: @unchecked Sendable {
             return false
         }
         if !authenticated {
-            guard case .hello(let sentToken, let version, _, let asked) = message else {
+            guard case .hello(let sentToken, let version, let device, let asked) = message else {
                 cancel()   // the first message must be a valid hello
                 return false
             }
-            return hello(token: sentToken, version: version, asked: asked)
+            return hello(token: sentToken, version: version, device: device, asked: asked)
         }
         // Any line from the phone is proof of life.
         schedule(&idleTimer, after: AndroidLinkServer.idleTimeout) { [weak self] in self?.cancel() }
@@ -312,8 +323,52 @@ final class AndroidLinkConnection: @unchecked Sendable {
             // The hub tells every phone when it applies one; an ignored decision changes nothing at all.
             _ = server.hubRef.decide(fingerprint: fingerprint, decision: decision, now: AndroidLinkProtocol.nowMs())
         case .answer(let fingerprint, let picks):
-            if askedAnswers {
+            if negotiatedCaps.answers {
                 _ = server.hubRef.answer(fingerprint: fingerprint, picks: picks, now: AndroidLinkProtocol.nowMs())
+            }
+        case .clipSync(let id, let text, let app, let pinned, let ts):
+            if negotiatedCaps.clipboard {
+                server.hubRef.handleClipSync(device: peerDeviceName, id: id, text: text, app: app, pinned: pinned, ts: ts)
+            }
+        case .clipPin(let id, let text, let pinned):
+            if negotiatedCaps.clipboard {
+                server.hubRef.handleClipPin(id: id, text: text, pinned: pinned)
+            }
+        case .clipRemove(let id, let text):
+            if negotiatedCaps.clipboard {
+                server.hubRef.handleClipRemove(id: id, text: text)
+            }
+        case .fileStart(let id, let name, let size, let mime, let sha256, let chunks):
+            if negotiatedCaps.files {
+                server.hubRef.handleFileStart(device: peerDeviceName, id: id, name: name, size: size, mime: mime, sha256: sha256, chunks: chunks)
+            }
+        case .fileChunk(let id, let seq, let data):
+            if negotiatedCaps.files {
+                server.hubRef.handleFileChunk(id: id, seq: seq, data: data)
+            }
+        case .fileEnd(let id):
+            if negotiatedCaps.files {
+                server.hubRef.handleFileEnd(id: id)
+            }
+        case .fileAck(let id, let ok, let error):
+            if negotiatedCaps.files {
+                server.hubRef.handleFileAck(id: id, ok: ok, error: error)
+            }
+        case .phoneNotif(let id, let pkg, let app, let title, let text, let ts, let canReply):
+            if negotiatedCaps.notifications {
+                server.hubRef.handlePhoneNotif(device: peerDeviceName, id: id, pkg: pkg, app: app, title: title, text: text, ts: ts, canReply: canReply)
+            }
+        case .phoneNotifRemoved(let id):
+            if negotiatedCaps.notifications {
+                server.hubRef.handlePhoneNotifRemoved(id: id)
+            }
+        case .screenState(let active, let width, let height, let controlReady, let error):
+            if negotiatedCaps.screen {
+                server.hubRef.handleScreenState(device: peerDeviceName, active: active, width: width, height: height, controlReady: controlReady, error: error)
+            }
+        case .screenFrame(let seq, let width, let height, let data):
+            if negotiatedCaps.screen {
+                server.hubRef.handleScreenFrame(seq: seq, width: width, height: height, data: data)
             }
         case .bye:
             cancel()
@@ -324,9 +379,10 @@ final class AndroidLinkConnection: @unchecked Sendable {
         return true
     }
 
-    private var askedAnswers = false
+    private var negotiatedCaps = AndroidLinkCaps()
+    private var peerDeviceName = "Android"
 
-    private func hello(token sent: String, version: Int?, asked: Set<String>) -> Bool {
+    private func hello(token sent: String, version: Int?, device: String, asked: Set<String>) -> Bool {
         let good = version == AndroidLinkProtocol.version && AndroidLinkProtocol.constantEq(sent, server.currentToken)
         guard good else {
             // A wrong token costs the caller a pause, and is never admitted.
@@ -341,16 +397,25 @@ final class AndroidLinkConnection: @unchecked Sendable {
         ticket.authenticated()
         schedule(&idleTimer, after: AndroidLinkServer.idleTimeout) { [weak self] in self?.cancel() }
 
+        let cleanDevice = AndroidLinkProtocol.clip(device.trimmingCharacters(in: .whitespacesAndNewlines), 48)
+        peerDeviceName = cleanDevice.isEmpty ? "Android" : cleanDevice
+
         // Capabilities: offered only if the phone asked and the user's switch is on right now.
         let features = server.featuresRef
-        let caps = AndroidLinkCaps(details: asked.contains("details") && features.details(),
-                                   answers: asked.contains("answers") && features.answers(),
-                                   usage: asked.contains("usage") && features.usage())
-        askedAnswers = caps.answers
+        let caps = AndroidLinkCaps(
+            details: asked.contains("details") && features.details(),
+            answers: asked.contains("answers") && features.answers(),
+            usage: asked.contains("usage") && features.usage(),
+            clipboard: asked.contains("clipboard") && features.clipboard(),
+            files: asked.contains("files") && features.files(),
+            notifications: asked.contains("notifications") && features.notifications(),
+            screen: asked.contains("screen") && features.screen()
+        )
+        negotiatedCaps = caps
         var welcome: [String: Any] = ["type": "welcome", "v": AndroidLinkProtocol.version, "desktop": server.computerName, "os": "macos"]
         if !caps.offered.isEmpty { welcome["caps"] = caps.offered }
         sendLine(AndroidLinkProtocol.json(welcome))
-        subscription = server.hubRef.subscribe(caps: caps, now: AndroidLinkProtocol.nowMs()) { [weak self] out in
+        subscription = server.hubRef.subscribe(caps: caps, device: peerDeviceName, now: AndroidLinkProtocol.nowMs()) { [weak self] out in
             self?.deliver(out) ?? false
         }
         return true
